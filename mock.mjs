@@ -10,7 +10,8 @@ const world={getTimeOfDay:()=>6000,afterEvents:{playerSpawn:event('spawn'),playe
 beforeEvents:{playerInteractWithBlock:event('click')},getAbsoluteTime:()=>t,getAllPlayers:()=>near?[player]:[],
 getDynamicPropertyIds:()=>[...records.keys()],getDimension:()=>d,getDynamicProperty:k=>records.get(k),setDynamicProperty:(k,v)=>v===undefined?records.delete(k):records.set(k,v)}
 const system={beforeEvents:{startup:event("startup")},currentTick:0,clearRun:n=>delete timers[n],run:f=>f(),runInterval:(f,n)=>{timers[n]=f;return n}}
-class CustomForm {constructor(){fields.length=0;for(const k in buttons)delete buttons[k]}label(){} dropdown(k,v,options){fields.push(v)} textField(k,v){fields.push(v)} toggle(k,v){fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
+const formLabels=[]
+class CustomForm {constructor(){formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options){fields.push(v)} textField(k,v){fields.push(v)} toggle(k,v){fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
 class ObservableString {constructor(v){this.v=v}getData(){return this.v}}
 const shapes=new Set()
 class DebugText{
@@ -25,7 +26,7 @@ class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
  const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
- const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
+ const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }
 function perm(states){return {getState:k=>states[k],withState:(k,v)=>perm({...states,[k]:v})}}
@@ -36,7 +37,7 @@ let api=boot()
 await click(0);action('高级设置');fields[2].v=false;action('三联编组');await click(4);await click(1);await click(2)
 await click(0);action('高级设置');fields[1].v=3;action('连续绑定');await click(6)
 await click(0);action('高级设置');action('连续绑定');await click(7)
-await click(0);action('高级设置');fields[3].v='159 GR-GRR-R / 6 RG-RRR-R';action('保存并切换到自动')
+await click(0);action('高级设置');fields[3].v='159 GR-GRR-R / 6 RG-RRR-R';action('保存并切换到自动');action('确认')
 const box=()=>[...api.boxes.values()][0]
 assert.deepEqual(box().list.map(e=>e.group),[2,0,1,3,0])
 assert.equal(blocks.get(1).permutation.getState('lds:u'),10)
@@ -90,7 +91,7 @@ assert.equal(box().mode,0)
 assert.equal(box().list[0].group,1)
 place(-1117,'lds:timer');place(-1114,'lds:ped');place(-1113,'lds:round');place(-1112,'lds:right')
 assert.deepEqual(box().list.map(e=>e.group),[1,1,3,0,2])
-await click(-1115);assert.equal(fields.length,3);fields[1].v='6';fields[2].v='4';action('保存并运行')
+await click(-1115);assert.equal(fields.length,3);fields[1].v='6';fields[2].v='4';action('保存并运行');action('确认')
 assert.equal(box().plan.total,40)
 const seen=box().list.map(()=>new Set())
 for(let i=1;i<=820;i++){
@@ -347,10 +348,586 @@ for(let i=0;i<3;i++)for(const n of [318,160,322,324])assert.equal(lib.visual(n,1
 console.log('Button demand, sharing, DDUI, full green, default restoration and tram sequence OK')
 
 let arm
-events.startup({blockComponentRegistry:{registerCustomComponent(id,obj){if(id==='lds:align_arm')arm=obj}}})
+let flash
+events.startup({blockComponentRegistry:{registerCustomComponent(id,obj){if(id==='lds:rail_flash')flash=obj;if(id==='lds:align_arm')arm=obj}}})
 for(const [face,x,z,ns] of [['North',1,0,true],['South',1,0,true],['East',0,1,false],['West',0,1,false],['Up',0,1,true],['Down',1,0,false]]){
  const ev={face,player:{getViewDirection:()=>({x,z})},permutationToPlace:perm({'lds:ns':false})}
  arm.beforeOnPlayerPlace(ev)
  assert.equal(ev.permutationToPlace.getState('lds:ns'),ns)
 }
 console.log('Single arm item, six placement faces and two axes OK')
+
+{
+ let aspect=0
+ const block={isValid:true,typeId:'lds:rail_signal',permutation:{getState:()=>aspect,withState:(_,v)=>v},setPermutation:v=>aspect=v}
+ const toggle=()=>events.click({block,player:{...player,isSneaking:false},isFirstEvent:true})
+ toggle()
+ for(let i=0;i<100;i++){assert.equal(aspect,1+i%2);flash.onTick({block})}
+ toggle()
+ flash.onTick({block})
+ assert.equal(aspect,0)
+ console.log('Rail crossing: toggle, 100 flashes and idle passed')
+}
+
+near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
+near=true;system.currentTick=0;player.location={x:0,y:0,z:0};api=boot()
+place(0,'lds:large_box')
+const buildGet=d.getBlock
+let tileReads=0
+d.getBlock=p=>{if(p.x>0)tileReads++;return buildGet(p)}
+for(let x=1;x<=68;x++)place(x,'lds:led_tile')
+d.getBlock=buildGet
+assert.equal(tileReads,136)
+console.log('68 tiles placed with',tileReads,'tile reads')
+place(-1,'lds:led_pole');place(-2,'lds:led_arm');place(-3,'lds:road_stud')
+assert.equal(box().list.length,4)
+assert.equal(box().list[0].len,68)
+assert.equal(api.ownerAt(d,blocks.get(64).location),box())
+assert.equal(api.layout(box().p,box().list,72).length,41)
+let writes=0,reads=0
+const oldGet=d.getBlock
+d.getBlock=p=>{reads++;return oldGet(p)}
+for(const b of blocks.values())b.setPermutation=a=>{writes++;b.permutation=a}
+advance(1);advance(2)
+assert.equal(reads,0);assert.equal(writes,0)
+advance(32.5);assert.equal(signal(68),0);assert.equal(signal(-2),0)
+advance(33);assert.equal(signal(68),3)
+advance(35);assert.equal(signal(68),1);assert.equal(signal(-3),1);assert.equal(signal(-1),2)
+advance(38);assert.equal(signal(-2),1)
+d.getBlock=oldGet
+destroy(31)
+assert.deepEqual(box().list.filter(e=>e.kind===14).map(e=>e.len),[30,37])
+place(31,'lds:led_tile')
+assert.equal(box().list.length,4)
+near=false;events.leave({playerId:'p'})
+near=true;api=boot();advance(114)
+assert.equal(signal(68),3)
+assert.equal(box().list.find(e=>e.kind===14).len,68)
+await click(33);fields[0].v=false;action('保存')
+assert.equal(signal(1),0);assert.equal(signal(68),0)
+await click(10);action('断开连接');assert.equal(box().list.length,3)
+destroy(0);assert.equal(signal(-1),0)
+console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, split, rejoin, reload and whole-run editing passed')
+
+{
+ near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
+ near=true;system.currentTick=0;player.location={x:1,y:0,z:5};api=boot()
+ place(0,'lds:box');const screen=place(1,'lds:screen')
+ const msg='一二三四五六七八九十甲乙丙丁戊己庚辛'
+ await click(1)
+ fields[1].v=msg;fields[3].v=msg;fields[4].v='';fields[6].v='';fields[5].v='绿'.repeat(65)
+ fields[7].v=3;fields[11].v=5;fields[15].v=1
+ fields[16].v=2;fields[17].v=1;fields[18].v=false
+ action('保存')
+ assert(![...records.keys()].some(k=>k.startsWith('display:')))
+ fields[5].v=msg;action('保存')
+ const front={x:1,y:0,z:6}
+ player.location=front;api.updateViewers([player])
+ const line=()=>screenShapes().map(s=>s.line)
+ assert.deepEqual(line(),['§a一二三四五六'])
+ const original=screenShapes()[0]
+ const tick=n=>{system.currentTick=n;timers[1]()}
+ tick(24);assert.deepEqual(line(),['§a一二三四五六'])
+ tick(25);assert.deepEqual(line(),['§a二三四五六七'])
+ assert.equal(screenShapes()[0],original)
+ player.location={x:1,y:0,z:-6};api.updateViewers([player])
+ assert.equal(api.playing.size,0);tick(125)
+ assert.deepEqual(line(),['§a二三四五六七'])
+ player.location=front;api.updateViewers([player,{dimension:d,location:front}])
+ assert.equal(original.visibleTo.length,2)
+ tick(130);assert.deepEqual(line(),['§a三四五六七八'])
+ for(let i=135;i<=220;i+=5)tick(i)
+ assert.equal(api.playing.size,0);assert.deepEqual(line(),['§a丙丁戊己庚辛'])
+ advance(35);assert.deepEqual(line(),['§e一二三四五六','§e七八九十甲乙'])
+ tick(740);assert.deepEqual(line(),['§e丙丁戊己庚辛','§e '])
+ advance(38);assert.deepEqual(line(),['§c一二三四五六','§c七八九十甲乙'])
+ tick(780);assert.deepEqual(line(),['§c七八九十甲乙','§c丙丁戊己庚辛'])
+ near=false;events.leave({playerId:'p'});assert.equal(api.playing.size,0)
+ near=true;api=boot();advance(40)
+ await click(1);assert.equal(fields[5].v,msg);assert.equal(fields[18].v,false)
+ fields[1].v='红'.repeat(64);fields[7].v=6;fields[8].v=0;fields[9].v=5;action('保存')
+ player.location=front;api.updateViewers([player])
+ const pair=screenShapes()
+ assert.equal(pair.length,2)
+ tick(914);assert.equal(pair[0].line,'§c红红红红红红')
+ tick(915);assert.equal(pair[0].line,'§c ')
+ tick(930);assert.equal(pair[0].line,'§c红红红红红红')
+ assert.deepEqual(screenShapes(),pair)
+ destroy(1);assert.equal(api.playing.size+screenShapes().length,0)
+ console.log('DDUI, 64/65 limit, 3 colours, retained rows, pause/resume, two viewers, once, reload, blink and cleanup passed')
+}
+
+
+{
+ const crowd=Array.from({length:16},()=>({dimension:d,location:{x:0,y:0,z:10}}))
+ const panel={permutation:perm({'minecraft:cardinal_direction':'south'})}
+ const entries=[]
+ let edits=0,created=0
+ const add=debugDrawer.addShape,edit=DebugText.prototype.setText
+ debugDrawer.addShape=s=>{created++;add(s)}
+ DebugText.prototype.setText=function(s){edits++;edit.call(this,s)}
+ system.currentTick=0
+ api.updateViewers(crowd)
+ for(let i=0;i<1000;i++){
+  const e={x:i%50-25,y:0,z:-Math.floor(i/50),kind:9,panelSettings:{captions:['甲乙丙丁戊己庚辛壬癸'.repeat(3)+'\n'+'一二三四五六七八九十'.repeat(3)],motion:[[i%6+1,2,0,true]]}}
+  entries.push(e);api.drawText(d,panel,e,1)
+ }
+ assert.equal(api.playing.size,1000)
+ assert.equal(created,2000)
+ const start=performance.now()
+ for(let tick=1;tick<=600;tick++)api.advanceCaptions(system.currentTick=tick)
+ const elapsed=performance.now()-start
+ assert.equal(created,2000)
+ assert(edits>0)
+ const activeEdits=edits
+ api.updateViewers([])
+ assert.equal(api.playing.size,0)
+ for(let tick=601;tick<=1200;tick++)api.advanceCaptions(system.currentTick=tick)
+ assert.equal(edits,activeEdits)
+ api.updateViewers(crowd);assert.equal(api.playing.size,1000)
+ for(const e of entries)api.clearText(e)
+ assert.equal(api.playing.size+screenShapes().length,0)
+ debugDrawer.addShape=add;DebugText.prototype.setText=edit
+ console.log('1000 screens / 16 viewers / 600 ticks:',created,'initial shapes, no new shapes,',edits,'text edits, 0 hidden edits,',elapsed.toFixed(2),'ms animation only')
+}
+
+
+{
+ const viewer={dimension:d,location:{x:0,y:0,z:5}}
+ api.updateViewers([viewer])
+ const b={permutation:perm({'minecraft:cardinal_direction':'south'})}
+ for(let m=1;m<=6;m++)for(const loop of [false,true]){
+  const e={x:0,y:0,z:0,kind:9,panelSettings:{captions:['一二三四五六七八九十甲乙丙丁戊己庚辛'],motion:[[m,1,1,loop]]}}
+  system.currentTick=0;api.drawText(d,b,e,1)
+  const p=e.playback,first=p.rows
+  const ticks=p.period*p.count+40
+  for(let i=1;i<=ticks;i++){
+   api.advanceCaptions(system.currentTick=i)
+   if(i<p.period+20)assert.equal(p.index,0)
+  }
+  assert.equal(api.playing.size,loop?1:0)
+  if(loop)assert.deepEqual(p.rows,first)
+  else assert(p.rows.join('').trim())
+  api.clearText(e)
+ }
+ console.log('All six dynamic modes: exact cycle duration, endpoint holds and one-shot final frame passed')
+}
+
+{
+ near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
+ near=true;system.currentTick=0;player.location={x:2,y:0,z:5};api=boot()
+ place(0,'lds:box');place(1,'lds:timer');place(2,'lds:ped_column');place(3,'lds:led_arm')
+ const number=x=>10*blocks.get(x).permutation.getState('lds:t')+blocks.get(x).permutation.getState('lds:u')
+ const vertical=()=>screenShapes().sort((a,b)=>b.p.y-a.p.y).map(s=>s.line.slice(2)).join('')
+ assert.equal(number(1),35);assert.equal(number(2),35)
+ assert.equal(vertical(),'行人可以通行')
+ assert.equal(box().list.find(e=>e.kind===16).group,3)
+ await click(1);fields.at(-1).v=2;action('保存')
+ assert.equal(number(1),0)
+ await click(2);fields[1].v='停止通行注意安全';fields[2].v='行人可以通行注意安全';fields[3].v=true;fields[4].v=2;action('保存')
+ const front={x:2,y:0,z:5}
+ player.location=front;api.updateViewers([player])
+ const shapesBefore=screenShapes()
+ assert.equal(shapesBefore.length,6)
+ for(const text of shapesBefore){
+  const center=(text.p.y-.096*text.scale)*16
+  assert(center-1>=1.8&&center+1<=16.4)
+  assert(text.p.z>.5+1.5/16&&text.depthTest)
+ }
+ assert(Math.abs(shapesBefore.reduce((a,v)=>a+v.p.y-.096*v.scale,0)/6-9.1/16)<1e-8)
+ assert.equal(api.playing.size,1)
+ system.currentTick=15;timers[1]()
+ assert.equal(vertical(),'人可以通行注')
+ advance(1);assert(screenShapes().every(s=>shapesBefore.includes(s)))
+ advance(35);assert.equal(number(1),0);assert.equal(number(2),0);assert.equal(signal(2),1)
+ assert.equal(vertical(),'停止通行注意')
+ advance(38);assert(number(1)>0);assert.equal(number(1),number(2))
+ await click(2);fields[3].v=false;fields[0].v=false;action('保存')
+ assert.equal(number(2),0);assert.equal(api.playing.size,0)
+ assert.equal(vertical(),'停止通行注意')
+ near=false;events.leave({playerId:'p'});near=true;player.location=front;api=boot();advance(40)
+ assert.deepEqual(box().list.map(e=>e.kind).sort((a,b)=>a-b),[6,13,16])
+ await click(1);assert.equal(fields.at(-1).v,2);fields.at(-1).v=3;action('保存')
+ assert.equal(number(1),0)
+ await click(2);assert.equal(fields[1].v,'停止通行注意安全');assert.equal(fields[3].v,false)
+ fields[0].v=true;fields[1].v='';action('保存')
+ assert.equal(screenShapes().length,0)
+ advance(114);assert.equal(number(1),35);assert.equal(number(2),35)
+ place(4,'lds:ped_button');assert.equal(signal(2),1)
+ destroy(4);assert.equal(signal(2),2)
+ destroy(2);assert.equal(api.playing.size+screenShapes().length,0)
+ console.log('Column vertical captions, switch, colour, timer, mixed layout reload, button demand and removal passed')
+}
+
+{
+ near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
+ near=true;system.currentTick=0;player.location={x:0,y:0,z:0};api=boot()
+ place(0,'lds:box')
+ const snapshot=[...records],activeTimers=Object.keys(timers)
+ const list=['camera','flash','dome','rsu','radar','lidar'].map(k=>'lds:its_'+k)
+ for(const support of ['lds:pole','lds:arm_x','lds:led_pole','lds:led_arm'])for(const typeId of list){
+  const event={player,block:{typeId:support},itemStack:{typeId},isFirstEvent:true}
+  events.click(event)
+  assert(!event.cancel)
+ }
+ const original=d.getBlock
+ let reads=0
+ d.getBlock=p=>{reads++;return original(p)}
+ for(let i=1;i<=10000;i++){
+  const typeId=list[i%6],block={typeId,permutation:perm({'lds:fill':0}),setPermutation(v){this.permutation=v},location:{x:1+i%20,y:3,z:i%20},dimension:d}
+  events.place({player,block})
+  events.break({block:{...block,typeId:'minecraft:air'},brokenBlockPermutation:{type:{id:typeId}}})
+ }
+ d.getBlock=original
+ assert.equal(reads,0)
+ assert.equal(box().list.length,0)
+ assert.deepEqual([...records],snapshot)
+ assert.deepEqual(Object.keys(timers),activeTimers)
+ assert.equal(shapes.size+api.playing.size,0)
+ console.log('10,000 simulated mount placement/removal event pairs: 0 script block reads, added timers, shapes, bindings or saved properties')
+}
+
+{
+ near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
+ near=true;system.currentTick=0;player.location={x:0,y:0,z:0}
+ let clock=12499,clockReads=0
+ world.getTimeOfDay=()=>{clockReads++;return clock}
+ api=boot()
+ const id='lds:its_flash',state='lds:fill'
+ const lamp=place(-1,id),get=()=>lamp.permutation.getState(state)
+ assert.equal(get(),1)
+ assert.equal(records.size,1)
+ assert.equal(Object.keys(timers).length,1)
+ timers[60]()
+ for(const [value,expected] of [[12500,2],[18000,2],[23499,2],[23500,1],[0,1],[12499,1]]){
+  clock=value;timers[60]();assert.equal(get(),expected)
+ }
+ assert.equal(lamp.permutation.getState('minecraft:cardinal_direction'),'south')
+ const saveMode=async mode=>{await click(-1);fields[0].v=mode;action('保存')}
+ await saveMode(1);assert.equal(get(),3);assert.equal(records.size,0)
+ clockReads=0
+ for(const value of [13000,22000,1200]){clock=value;timers[60]();assert.equal(get(),3)}
+ assert.equal(clockReads,0)
+ await saveMode(2);assert.equal(get(),4)
+ clock=17000;timers[60]();assert.equal(get(),4)
+ near=false;events.leave({playerId:'p'});near=true;api=boot()
+ await click(-1);assert.equal(fields[0].v,2);assert.equal(get(),4)
+ await saveMode(0);assert.equal(get(),2)
+ near=false;events.leave({playerId:'p'});clock=6000;near=true;api=boot()
+ assert.equal(get(),1)
+ player.location={x:-500,y:0,z:0};timers[60]();clock=12500;timers[60]()
+ assert.equal(get(),1)
+ player.location={x:0,y:0,z:0};timers[60]();assert.equal(get(),2)
+ const old=d.getBlock
+ d.getBlock=()=>undefined;clock=100;timers[60]();assert.equal(get(),2)
+ d.getBlock=old;timers[60]();assert.equal(get(),1)
+ player.hasTag=()=>false
+ const denied={block:lamp,player}
+ events.click(denied);assert(!denied.cancel)
+ player.hasTag=()=>true
+ destroy(-1);assert.equal(records.size,0)
+ let init
+ events.startup({blockComponentRegistry:{registerCustomComponent(k,v){if(k==='lds:fill_init')init=v}}})
+ lamp.typeId=id;lamp.permutation=perm({[state]:0})
+ clock=14000;init.onTick({block:lamp});assert.equal(get(),2)
+ await saveMode(2);init.onTick({block:lamp});assert.equal(get(),4)
+ await saveMode(0);timers[60]();lamp.typeId='minecraft:air';clock=10;timers[60]()
+ assert.equal(records.size,0)
+ console.log('Fill lights: both dusk/dawn boundaries, time jumps, manual isolation, negative coordinates, permission, reload, distance, unload retry, legacy init and stale cleanup passed')
+
+ near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
+ near=true;player.location={x:0,y:0,z:0}
+ const waiting=new Map()
+ let seq=100,reads=0,writes=0,peak=0
+ system.runTimeout=(fn,n)=>{assert.equal(n,1);waiting.set(++seq,fn);return seq}
+ const previousClear=system.clearRun
+ system.clearRun=k=>{waiting.delete(k);previousClear(k)}
+ const people=Array.from({length:16},()=>({...player}))
+ world.getAllPlayers=()=>near?people:[]
+ d.getBlock=p=>{reads++;return blocks.get(p.x+1000*p.z)}
+ const day=perm({[state]:1,'minecraft:block_face':'north'})
+ api=boot()
+ for(let z=-50;z<50;z++)for(let x=-50;x<50;x++){
+  const location={x,y:4,z}
+  const b={dimension:d,typeId:id,location,permutation:day,setPermutation(a){this.permutation=a;writes++}}
+  blocks.set(x+1000*z,b)
+  events.place({block:b,player})
+ }
+ function drain(){
+  let ticks=1
+  while(waiting.size){
+   assert.equal(waiting.size,1)
+   const [k,fn]=waiting.entries().next().value;waiting.delete(k)
+   const prev=reads
+   fn();peak=Math.max(peak,reads-prev)
+   assert(++ticks<1000)
+  }
+  return ticks
+ }
+ timers[60]();drain();assert.equal(reads,10000)
+ reads=writes=clockReads=0
+ for(let i=0;i<100;i++)timers[60]()
+ assert.equal(reads+writes,0);assert.equal(clockReads,100)
+ clock=13000;const start=performance.now();timers[60]();peak=reads
+ const ticks=drain()
+ assert.equal(peak,32);assert.equal(reads,10000);assert.equal(writes,10000)
+ assert.equal(ticks,313)
+ assert([...blocks.values()].every(b=>b.permutation.getState(state)===2))
+ console.log('10,000 automatic lights, 16 viewers:',records.size,'sections,',ticks,'slices, peak',peak,'reads,',writes,'writes,',(performance.now()-start).toFixed(2),'ms JS only; 100 stable refreshes: 0 block reads or writes')
+ clock=1000;timers[60]()
+ const last=blocks.get(49049)
+ assert.equal(last.permutation.getState(state),2)
+ player.location=last.location
+ await events.click({player,block:last});fields[0].v=1;action('保存')
+ assert.equal(last.permutation.getState(state),3)
+ drain();assert.equal(last.permutation.getState(state),3)
+ clock=12500;timers[60]();clock=23500;timers[60]();drain()
+ assert([...blocks.values()].every(b=>b.permutation.getState(state)===(b===last?3:1)))
+ clock=16000;timers[60]();assert.equal(waiting.size,1)
+ near=false;events.leave({playerId:'p'})
+ assert.equal(waiting.size+Object.keys(timers).length,0)
+ console.log('Fill queue: manual override during transition, reversed world clock and last-player cleanup passed')
+}
+
+{
+ records.clear();blocks.clear();near=true
+ player.location={x:0,y:3,z:6};player.hasTag=()=>true;player.isSneaking=false
+ world.getAllPlayers=()=>near?[player]:[]
+ system.currentTick=0
+ const pos=p=>[p.x,p.y,p.z].join(',')
+ const direction='minecraft:cardinal_direction'
+ const typeId='lds:vms'
+ let reads=0,writes=0,day=6000
+ world.getTimeOfDay=()=>day
+ const glow=b=>b.permutation.getState('lds:glow')
+ const all=value=>assert([...blocks.values()].every(b=>glow(b)===value))
+ d.getBlock=p=>{reads++;return blocks.get(pos(p))}
+ const add=(x,y,z=0,face='south')=>{
+  const b={typeId,dimension:d,location:{x,y,z},permutation:perm({[direction]:face,'lds:glow':0}),setPermutation(a){this.permutation=a;writes++}}
+  blocks.set(pos(b.location),b);events.place({player,block:b});return b
+ }
+ const remove=b=>{
+  blocks.delete(pos(b.location))
+  events.break({block:{...b,typeId:'minecraft:air'},brokenBlockPermutation:{type:{id:typeId}}})
+ }
+ const msg='南沙大桥往广州方向沙田互通至海鸥岛路段'
+ const edit=async b=>{
+  player.location={...b.location,z:b.location.z+2}
+  const event={player,block:b};await events.click(event);assert(event.cancel)
+ }
+ const lines=()=>[...shapes].map(t=>t.line)
+ api=boot()
+ let align
+ events.startup({blockComponentRegistry:{registerCustomComponent(k,c){if(k==='lds:align_vms')align=c}}})
+ for(let x=-5;x<=4;x++)for(let y=3;y<=4;y++)add(x,y)
+ const mid=d.getBlock({x:0,y:3,z:0})
+ const ev={block:{dimension:d,location:{x:0,y:5,z:0}},face:'Up',permutationToPlace:perm({[direction]:'west'})}
+ align.beforeOnPlayerPlace(ev);assert.equal(ev.permutationToPlace.getState(direction),'south')
+ const stack={player,block:mid,itemStack:{typeId}}
+ events.click(stack);assert(!stack.cancel)
+ assert.equal(records.size+shapes.size,0)
+ await edit(mid);fields[1].v=msg;fields[2].v='小客车可临时借用应急车道通行';action('保存整屏')
+ assert.equal(records.size,1);assert.equal(shapes.size,2)
+ assert.equal(lines()[0],'§c'+msg)
+ for(const t of shapes)assert(Math.abs(t.p.x-.012*t.scale)<1e-6&&t.depthTest)
+ const end=add(5,3);add(5,4)
+ assert.equal(records.size,1);assert.equal(shapes.size,2)
+ assert([...records.keys()][0].endsWith('11,2,2'))
+ await edit(end);assert.equal(fields[1].v,msg)
+ fields[2].v='';fields[5].v=1;fields[6].v=2;action('保存整屏')
+ api.updateViewers([player])
+ timers[1]();all(1)
+ const one=[...shapes][0]
+ assert.equal(one.line,'§c'+msg.slice(0,12))
+ reads=0
+ system.currentTick=5;timers[1]()
+ assert.equal(one.line,'§c'+msg.slice(1,13))
+ assert(shapes.has(one));assert.equal(reads,0)
+ player.location={x:0,y:4,z:-8};api.updateViewers([player])
+ assert.equal(api.playing.size,0)
+ player.location={x:0,y:4,z:8};api.updateViewers([player])
+ assert.equal(api.playing.size,1)
+ day=12500;timers[60]();timers[1]();all(7);assert(shapes.has(one))
+ day=23500;timers[60]();timers[1]();all(1)
+ for(let i=0;i<6;i++){
+  await edit(end);fields[4].v=i;action('保存整屏')
+  timers[1]();all(i+1)
+  day=16000;timers[60]();timers[1]();all(i+7)
+  day=2000;timers[60]();timers[1]();all(i+1)
+ }
+ await edit(end);fields[9].v=false;action('保存整屏')
+ all(0);assert.equal(shapes.size,0);assert.equal(records.size,1)
+ near=false;events.leave({playerId:'p'});near=true;api=boot()
+ all(0);assert.equal(shapes.size,0);assert(!timers[1])
+ await edit(end);assert.equal(fields[1].v,msg);assert.equal(fields[5].v,1);assert.equal(fields[9].v,false)
+ fields[9].v=true;fields[5].v=6;action('保存整屏');timers[1]();all(6)
+ system.currentTick+=5;timers[1]();all(0)
+ day=17000;timers[60]();timers[1]();all(0)
+ system.currentTick+=5;timers[1]();all(12)
+ day=4000;await edit(end);fields[5].v=1;action('保存整屏');timers[1]();all(6)
+ remove(mid);assert.equal(records.size,1);assert(!shapes.has(one))
+ timers[1]();for(const b of blocks.values())assert.equal(glow(b),b.location.y===4?6:0)
+ add(0,3);assert([...records.keys()][0].endsWith('11,2,2'))
+ near=false;events.leave({playerId:'p'});assert.equal(shapes.size,0)
+ near=true;api=boot();assert.equal(shapes.size,1)
+ for(const [mode,symbol] of [[1,'§a↓'],[2,'§c×'],[4,'§a↙'],[5,'§a↘']]){
+  await edit(end);fields[0].v=mode;action('保存整屏');assert.deepEqual(lines(),[symbol]);timers[1]();all(mode===2?1:3)
+ }
+ await edit(end);fields[0].v=3;fields[3].v='120';action('保存整屏')
+ assert.deepEqual(lines(),['§c○','§e120']);timers[1]();all(1)
+ player.location={x:500,y:4,z:8};timers[60]();assert.equal(shapes.size,0);assert(!timers[1])
+ player.location={x:0,y:4,z:8};timers[60]();assert.equal(shapes.size,2)
+ await edit(end);action('清空整屏');assert.equal(records.size+shapes.size,0);all(0)
+ for(let z=100;z<132;z++)for(let y=1;y<=6;y++)add(0,y,z,'east')
+ const edge=d.getBlock({x:0,y:5,z:130})
+ await edit(edge);fields[1].v='请按规定车道行驶';action('保存整屏')
+ assert.equal(shapes.size,1);assert.equal(records.size,1)
+ assert([...records.keys()][0].endsWith('32,6,3'))
+ assert.equal([...shapes][0].rotation.y,-90)
+ for(let i=0;i<4;i++){
+  writes=0;timers[1]();assert.equal(writes,48)
+ }
+ assert.equal(glow(edge),1)
+ await edit(edge);action('清空整屏');all(0)
+ console.log('VMS backlight: all hues, dawn/dusk, blink, saved power switch, sign presets, split, clear and 192-tile batching passed')
+ assert.equal(records.size+shapes.size+api.playing.size,0)
+ console.log('VMS: blank tiles, shared text, side inheritance, seam scroll, resize, hole, reload, lane glyphs, 32x6 and sleep passed')
+}
+
+{
+ near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
+ const original=d.getBlock,lookup=p=>[p.x,p.y,p.z].join(',')
+ const observers=Array.from({length:16},(_,i)=>({...player,location:{x:i,y:4,z:10}}))
+ world.getAllPlayers=()=>near?observers:[]
+ let day=6000,writes=0,clockReads=0
+ world.getTimeOfDay=()=>{clockReads++;return day}
+ const row='遵守公共交通秩序文明出行安全驾驶注意前方路段'
+ for(let i=0;i<100;i++){
+  const x=(i%10)*12-60,z=-Math.floor(i/10)*4
+  records.set('vb1:'+d.id+':'+[x,4,z,10,2,2].join(','),JSON.stringify({style:0,rows:[row,row],mode:1,speed:2}))
+  for(let j=0;j<20;j++){
+   const location={x:x+j%10,y:4+Math.floor(j/10),z}
+   blocks.set(lookup(location),{typeId:'lds:vms',location,dimension:d,permutation:perm({'minecraft:cardinal_direction':'south','lds:glow':0}),setPermutation(a){this.permutation=a;writes++}})
+  }
+ }
+ let reads=0
+ d.getBlock=p=>{reads++;return blocks.get(lookup(p))}
+ near=true;system.currentTick=0;api=boot()
+ assert.equal(shapes.size,200);assert.equal(api.playing.size,100)
+ const before=new Set(shapes)
+ assert.equal(reads,200)
+ const batch=()=>{
+  writes=0
+  for(let i=0;i<42;i++){
+   const prev=writes;timers[1]();assert(writes-prev<=48)
+  }
+  assert.equal(writes,2000)
+ }
+ batch();day=12500;timers[60]();batch()
+ assert([...blocks.values()].every(b=>b.permutation.getState('lds:glow')===7))
+ day=23500;timers[60]();batch()
+ assert([...blocks.values()].every(b=>b.permutation.getState('lds:glow')===1))
+ reads=writes=clockReads=0
+ for(let i=1;i<=600;i++){
+  system.currentTick=i
+  if(i%60===0)timers[60]()
+  timers[1]()
+ }
+ assert.equal(reads,1000)
+ assert.equal(writes,0);assert.equal(clockReads,10)
+ console.log('2,000 tiles: 42 ticks per transition, peak 48 writes, steady 600 ticks: 0 writes, 10 clock reads')
+ assert([...shapes].every(t=>before.has(t)&&t.visibleTo.length===16))
+ for(const o of observers)o.location={x:0,y:4,z:2000}
+ timers[60]();assert(!timers[1])
+ for(const o of observers)o.location={x:0,y:4,z:10}
+ reads=writes=0;timers[60]();timers[1]()
+ assert.equal(reads,200);assert.equal(writes,0)
+ console.log('Same-day re-entry: 2 chunk checks per 20-tile board, no repaint')
+ day=12500;timers[60]();timers[1]();assert.equal(writes,48)
+ for(const o of observers)o.location={x:0,y:4,z:2000}
+ timers[60]();assert(!timers[1])
+ for(const o of observers)o.location={x:0,y:4,z:10}
+ timers[60]();for(let i=0;i<42;i++)timers[1]()
+ assert.equal(writes,2000)
+ assert([...blocks.values()].every(b=>b.permutation.getState('lds:glow')===7))
+ for(const o of observers)o.location={x:0,y:4,z:2000}
+ timers[60]();assert.equal(shapes.size+api.playing.size,0);assert(!timers[1])
+ near=false;events.leave({playerId:'p'});d.getBlock=original
+ console.log('100 VMS / 2000 tiles / 16 viewers / 600 ticks: 200 retained rows, 1 validation read per board per 60 ticks, 0 remaining shapes')
+}
+
+{
+ records.clear();blocks.clear();near=true;player.location={x:0,y:0,z:0};player.hasTag=()=>true
+ world.getAllPlayers=()=>near?[player]:[]
+ system.currentTick=0;world.getTimeOfDay=()=>6000
+ d.getBlock=p=>blocks.get(p.x)
+ api=boot()
+ place(0,'lds:box');place(1,'lds:round')
+ place(96,'lds:box');place(97,'lds:through')
+ const at=x=>[...api.boxes.values()].find(c=>c.p.x===x)
+ const meta=x=>JSON.parse(records.get('jt:'+at(x).id)||'{}')
+ const tools=async x=>{await click(x);action('路口工具')}
+ await click(0);fields[1].v='38';action('保存并运行')
+ assert.equal(at(0).plan.total,114)
+ assert(formLabels.some(t=>t.includes('南北直行')))
+ action('取消');assert.equal(at(0).plan.total,114)
+ await click(0);fields[1].v='38';action('保存并运行');action('确认应用')
+ assert.equal(at(0).plan.total,120)
+ await tools(0);fields[0].v='临东大道一号';action('保存名称')
+ assert.equal(meta(0).name,'临东大道一号')
+ await tools(0);action('保存为常用模板');fields[0].v='干线 120';action('保存模板')
+ assert.equal(JSON.parse(records.get('jt_templates'))[0].pattern,lib.standard(38,12))
+ await tools(0);action('复制当前')
+ await tools(96);action('粘贴');fields[1].v=1;action('预览并体检')
+ assert.equal(at(96).plan.total,114)
+ assert(formLabels.some(t=>t.includes('顺时针 90')))
+ action('确认应用')
+ assert.equal(at(96).plan.total,120);assert.equal(at(96).plan.rows[0].bits,'RRRRGRGG')
+ assert.equal(at(96).list[0].x,97)
+ await tools(96);action('恢复以前');action('预览恢复');action('确认应用')
+ assert.equal(at(96).plan.total,114)
+ await tools(0);action('设置主干道');action('记为绿波')
+ await tools(96);action('设置主干道');fields[2].v='400';action('计算并预览')
+ assert(formLabels.some(t=>t.includes('周期不同')))
+ assert.equal(at(96).offset,0);action('确认应用')
+ assert.equal(at(96).offset,84);assert.equal(at(96).plan.total,120)
+ assert.equal(meta(96).history.length,3)
+ advance(36);assert.equal(blocks.get(97).permutation.getState('lds:s'),1)
+ await click(96);action('高级设置');fields[3].v='10 GRRRGRRR';action('保存并切换到自动')
+ assert(formLabels.some(t=>t.includes('同时放行')))
+ action('取消');assert.equal(at(96).offset,84)
+ await click(96);fields[1].v='50';action('保存并运行')
+ const oldPattern=at(96).pattern
+ const write=world.setDynamicProperty
+ world.setDynamicProperty=(k,v)=>{if(k.startsWith('ls1:'))throw Error('simulated storage limit');write(k,v)}
+ action('确认应用');world.setDynamicProperty=write
+ assert.equal(at(96).pattern,oldPattern);assert.equal(meta(96).history.length,3)
+ near=false;events.leave({playerId:'p'});near=true;api=boot();advance(36)
+ assert.equal(at(96).offset,84);assert.equal(meta(0).name,'临东大道一号')
+ await tools(96);action('粘贴');action('预览并体检')
+ assert(formLabels.some(t=>t.includes('干线 120')));action('取消')
+ console.log('Cabinet UI: cancel, named template, copy/rotate, history, 400 m wave, rollback, restart passed')
+
+ const get=d.getBlock
+ const road={typeId:'lds:vms',dimension:d,location:{x:3,y:0,z:0},permutation:perm({'minecraft:cardinal_direction':'south','lds:glow':0}),setPermutation(a){this.permutation=a}}
+ blocks.set(3,road)
+ d.getBlock=p=>p.y===0&&p.z===0?blocks.get(p.x):undefined
+ await click(3);fields[1].v='临东大道欢迎您';fields[5].v=1;action('保存整屏')
+ await tools(0);action('情报板联动');action('保存并点选');await click(3);action('确认联动')
+ const readSign=()=>screenShapes().map(t=>t.line).join('')
+ assert(readSign().startsWith('§c临东'))
+ const switchMode=async n=>{await click(0);fields[0].v=n;action('保存并运行')}
+ await switchMode(1);assert.equal(readSign(),'§e路口黄闪　减速慢行')
+ await switchMode(2);assert.equal(readSign(),'§c交通管制　禁止通行')
+ await switchMode(3);assert.equal(readSign(),'');assert.equal(road.permutation.getState('lds:glow'),0)
+ await switchMode(0);assert(readSign().startsWith('§c临东'))
+ await tools(0);action('情报板联动');fields[0].v=1;fields[3].v='前方施工';action('保存通知')
+ assert.equal(readSign(),'§6前方施工');assert.equal(at(0).mode,0)
+ await tools(0);action('情报板联动');fields[0].v=2;action('保存通知')
+ assert.equal(readSign(),'§c左车道封闭')
+ near=false;events.leave({playerId:'p'});near=true;api=boot();assert.equal(readSign(),'§c左车道封闭')
+ await tools(0);action('情报板联动');fields[0].v=0;action('保存通知');assert(readSign().startsWith('§c临东'))
+ await click(3);action('解除控制箱联动');await switchMode(1);assert(readSign().startsWith('§c临东'))
+ near=false;events.leave({playerId:'p'});d.getBlock=get
+ console.log('Board link: yellow, all-red, blackout, construction, closure, restart, original scrolling and unlink passed')
+}

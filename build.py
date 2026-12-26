@@ -9,11 +9,11 @@ def put(p,obj):
  p.parent.mkdir(exist_ok=True,parents=True)
  p.write_text(json.dumps(obj,ensure_ascii=False,separators=(',',':')),encoding='utf8')
 def uid(i):return 'ca36ea42-b162-44f5-8db0-e964c466a10'+str(i)
-v=[1,4,11]
+v=[1,6,1]
 def mod(i,t):return dict(uuid=uid(i),type=t,version=v)
 for pack in ('BP','RP'):
  bp=pack=='BP'
- m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.4.11',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
+ m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.6.1',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
  if bp:
   m['modules'].append(dict(mod(4,'script'),language='javascript',entry='scripts/main.js'))
   m['dependencies']=[dict(uuid=uid(0),version=v),dict(module_name='@minecraft/server',version='2.11.0'),dict(module_name='@minecraft/debug-utilities',version='1.0.0-beta'),dict(module_name='@minecraft/server-ui',version='2.4.0-beta')]
@@ -93,7 +93,7 @@ put('RP/textures/blocks/ld_signal.texture_set.json',{'format_version':'1.16.100'
  'minecraft:texture_set':dict(color='ld_signal',metalness_emissive_roughness='ld_signal_mer')})
 from cabinet import cabinet_texture,cabinet_model
 cabinet_texture(root)
-put('RP/textures/terrain_texture.json',dict(resource_pack_name='ldsignal',texture_name='atlas.terrain',texture_data=dict(ld_cabinet=dict(textures='textures/blocks/ld_cabinet'),ld_signal=dict(textures='textures/blocks/ld_signal'),ld_signal_icons=dict(textures='textures/blocks/ld_signal_icons'))))
+terrain=dict(resource_pack_name='ldsignal',texture_name='atlas.terrain',texture_data=dict(ld_rail=dict(textures="textures/blocks/ld_rail"),ld_cabinet=dict(textures='textures/blocks/ld_cabinet'),ld_signal=dict(textures='textures/blocks/ld_signal'),ld_signal_icons=dict(textures='textures/blocks/ld_signal_icons')))
 digits=['abcdef','bc','abdeg','abcdg','bcfg','acdfg','acdefg','abc','abcdefg','abcdfg','abcefg','cdefg','adef','bcdeg','adefg','aefg']
 # LED glyphs share the exact stencils and seven-segment masks used by the block.
 overlay=Image.new('P',(1024,1024),0)
@@ -317,9 +317,20 @@ from solar import solar
 solar(put,sprites,icons,blocks,names)
 from hardware import hardware
 hardware(put,icons,blocks,names,perms)
+from rail import railway
+railway(root,put,blocks,names,perms)
 icons.save(root/'RP/textures/blocks/ld_signal_icons.png',bits=4,transparency=12)
 icons.save(root/'inventory-142.png',bits=4,transparency=12)
-items=['lds:'+k for k in ['round','solar','left','through','right','uturn','ped','timer','bike','bike_left','screen','ped_button','tram','pole','arm_x','box','large_box']]
+from smart import smart,devices
+terrain['texture_data'].update(smart(root,put,blocks,names,perms))
+from column import column
+column(root,put,blocks,names,perms,terrain,img,sprites,digits)
+from vms import vms
+vms(root,put,blocks,names,perms,terrain)
+from roadside import roadside,equipment
+equipment(root,put,blocks,names,perms,terrain)
+put('RP/textures/terrain_texture.json',terrain)
+items=['lds:'+k for k in ['round','solar','left','through','right','uturn','ped','timer','bike','bike_left','screen','ped_button','tram',*devices,'ped_column','pole','arm_x','vms',*roadside,'rail_base','rail_signal','box','large_box']]
 group=dict(group_identifier=dict(icon=items[0],name='lds:signals'),items=items)
 put('BP/item_catalog/crafting_item_catalog.json',{'format_version':'1.21.60','minecraft:crafting_items_catalog':{'categories':[dict(category_name='construction',groups=[group])]}})
 names.append('lds:signals=LD Signal · 交通信号灯')
@@ -330,7 +341,6 @@ with zipfile.ZipFile(root/'LD-Signal.mcaddon','w',8) as out:
  for pack in ('BP','RP'):
   buf=io.BytesIO()
   with zipfile.ZipFile(buf,'w',8) as z:
-   z.write(root/'LICENSE','LICENSE')
    for f in (root/pack).rglob('*'):
     rel=f.relative_to(root/pack)
     if rel.as_posix() in ('particles/lds_led.json','textures/particle/lds_led.png'):continue

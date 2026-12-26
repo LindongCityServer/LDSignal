@@ -15,6 +15,22 @@ for(const type of [...kinds,'lds:box','lds:large_box']){
   return [name,Function('q','return '+s)]
  })
  if(k.endsWith('box')||k==='screen'||k==='ped_button')continue
+ if(k==='ped_column'){
+  for(let s=0;s<5;s++)for(let n=0;n<=159;n++){
+   const t=Math.floor(n/10),u=n%10
+   const q={block_state:key=>({'lds:s':s,'lds:t':t,'lds:u':u})[key]}
+   const shown=vis.filter(([,fn])=>fn(q)).map(([name])=>name)
+   const expected=s&&s<4?[['','stop','walk','step'][s]]:[]
+   if(n&&s)for(const [side,i] of t?[['t',t],['u',u]]:[['u',u]])for(const seg of mask[i])expected.push(side+seg+(s===1?2:3))
+   assert.deepEqual(shown.sort(),expected.sort())
+  }
+  continue
+ }
+ if(kinds.indexOf(type)>=12){
+  assert.deepEqual(b.description.states['lds:s'],[0,1,2,3])
+  assert.deepEqual(b.permutations.slice(3).map(p=>p.components['minecraft:material_instances']['*'].texture),['ld_strip1','ld_strip2','ld_strip3'])
+  continue
+ }
  if(k==='tram'){for(let n=0;n<=5;n++)assert.deepEqual(vis.filter(([,fn])=>fn({block_state:()=>n})).map(([k])=>k),n?[[null,'stop','transition','go3','go4','go5'][n]]:[]);continue}
  for(let n=0;n<=(k==='ped'?3:k==='timer'?327:324);n++){
   const [s,t,u]=k==='ped'?[n]:states(n)
@@ -52,13 +68,91 @@ for(let i=4;i<=159;i++){
 assert.throws(()=>compile('160 GR------'))
 console.log('Verified all visible bones, 4–159 s, phases and '+total+' permutations')
 
+const its=['camera','flash','dome','rsu','radar','lidar'].map(k=>'lds:its_'+k)
 const catalog=JSON.parse(fs.readFileSync('BP/item_catalog/crafting_item_catalog.json'))['minecraft:crafting_items_catalog'].categories[0]
 assert.equal(catalog.category_name,'construction')
-assert.deepEqual(catalog.groups[0].items,[kinds[0],'lds:solar',...kinds.slice(1),'lds:pole','lds:arm_x','lds:box','lds:large_box'])
+assert.deepEqual(catalog.groups[0].items,[kinds[0],'lds:solar',...kinds.slice(1),'lds:pole','lds:arm_x','lds:vms',...its,'lds:rail_base','lds:rail_signal','lds:box','lds:large_box'])
 for(const id of catalog.groups[0].items){
  const k=id.split(':')[1]
  const block=JSON.parse(fs.readFileSync('BP/blocks/'+k+'.json'))['minecraft:block']
  assert.equal(block.description.menu_category.group,catalog.groups[0].group_identifier.name)
+ if(kinds.indexOf(id)>=12)continue
+ if(k==='vms'){
+  const model=JSON.parse(fs.readFileSync('RP/models/blocks/vms.geo.json'))['minecraft:geometry'][0]
+  assert.deepEqual(model.bones[0].cubes[0].size,[16,16,2.5])
+  assert(!block.components['minecraft:tick'])
+  assert.deepEqual(block.description.states['lds:glow'],Array.from({length:13},(_,i)=>i))
+  const colors=[]
+  for(let i=0;i<=12;i++){
+   for(const [face,turn] of Object.entries({north:0,west:90,south:180,east:-90})){
+    const rules=block.permutations.filter(r=>Function('q','return '+r.condition)({block_state:k=>k==='lds:glow'?i:face}))
+    const c=Object.assign({},block.components,...rules.map(r=>r.components))
+    assert.equal(c['minecraft:transformation']?.rotation[1]??0,turn)
+    assert.equal(c['minecraft:material_instances']['*'].texture,'ld_vms'+i)
+    assert.equal(c['minecraft:light_emission']??0,i>6?5:i?2:0)
+   }
+   const png=fs.readFileSync('RP/textures/blocks/ld_vms'+i+'.png')
+   assert.equal(png[24],2);assert.equal(png[25],3)
+   const offset=png.indexOf('PLTE')+4
+   const rgb=Array.from(png.slice(offset,offset+3))
+   if(i>6)assert(rgb.every((n,k)=>n>colors[i-6][k]))
+   colors.push(rgb)
+  }
+  assert.equal(new Set(colors.map(c=>c.join(','))).size,13)
+  console.log('VMS: 52 glow/orientation combinations, 2-bit indexed textures and night brightness passed')
+  continue
+ }
+ if(its.includes(id)){
+  const [world,icon]=JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry']
+  const b=block.components
+  assert(!kinds.includes(id))
+  if(k==='its_flash'){
+   assert.deepEqual(block.description.states,{'lds:fill':[0,1,2,3,4]})
+   for(let i=0;i<5;i++){
+    const parts=block.permutations.filter(r=>Function('q','return '+r.condition)({block_state:key=>key==='lds:fill'?i:'west'}))
+    const c=Object.assign({},b,...parts.map(p=>p.components))
+    assert.equal(c['minecraft:transformation'].rotation[1],90)
+    const on=i===2||i===3
+    assert.equal(c['minecraft:light_emission']??0,on?10:0)
+    assert.equal(c['minecraft:material_instances']['*'].texture,on?'ld_its_on':'ld_its')
+    assert.equal(!!c['minecraft:tick'],i===0)
+    if(!i)assert.equal(c['minecraft:tick'].looping,false)
+   }
+  }else assert(!block.description.states)
+  assert(!Object.keys(b).some(key=>key.startsWith('lds:')||key==='minecraft:tick'||key==='minecraft:light_emission'))
+  assert.equal(b['minecraft:collision_box'],false)
+  assert.equal(b['minecraft:item_visual'].geometry.identifier,icon.description.identifier)
+  assert.equal(b['minecraft:material_instances']['*'].texture,'ld_its')
+  const condition=b['minecraft:placement_filter'].conditions[0]
+  assert.deepEqual(condition.block_filter,['lds:pole','lds:arm_x','lds:led_pole','lds:led_arm'])
+  const parts=world.bones[0].cubes
+  const anchor=parts.at(-1),rear=anchor.origin[2]+anchor.size[2]
+  for(const support of condition.block_filter){
+   const def=JSON.parse(fs.readFileSync('RP/models/blocks/'+support.slice(4)+'.geo.json'))['minecraft:geometry'][0].bones[0].cubes[0]
+   const plane=16+def.origin[2]
+   assert(anchor.origin[2]<plane&&rear>=plane&&rear-plane<1)
+   assert(anchor.size[0]<=def.size[0]&&anchor.size[1]<=def.size[1])
+  }
+  for(const [face,angle] of Object.entries({north:0,south:180,west:90,east:-90})){
+   assert(condition.allowed_faces.includes(face))
+   const rules=block.permutations.filter(r=>Function('q','return '+r.condition)({block_state:key=>key==='minecraft:block_face'?face:null}))
+   assert.equal(rules.length,angle?1:0)
+   if(angle)assert.equal(rules[0].components['minecraft:transformation'].rotation[1],angle)
+  }
+  for(const c of parts)for(const rect of Object.values(c.uv))assert(rect.uv.every((v,i)=>v>=0&&v+rect.uv_size[i]<=64))
+  const hit=b['minecraft:selection_box']
+  assert(hit.origin.every((v,i)=>v>=(i===1?0:-8)&&v+hit.size[i]<=(i===1?16:8)))
+  continue
+ }
+ if(k.startsWith('rail_')){
+  const model=JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry'][0]
+  for(const bone of model.bones)for(const c of bone.cubes)assert(c.origin[1]>=0&&c.origin[1]+c.size[1]<=24)
+  if(k==='rail_signal'){
+   const vis=block.components['minecraft:geometry'].bone_visibility
+   for(const i of [0,1,2])assert.deepEqual(Object.keys(vis).filter(n=>Function('q','return '+vis[n])({block_state:()=>i})),[['white'],['left'],['right']][i])
+  }
+  continue
+ }
  if(['pole','arm_x'].includes(k)){
   if(k==='pole')assert(!block.description.states&&!block.description.traits&&!block.permutations)
   else{
@@ -78,7 +172,7 @@ for(const id of catalog.groups[0].items){
   assert.equal(block.components['minecraft:selection_box'].origin[2],6)
  }
 }
-console.log('17 registered blocks, group, centered icons, pole mount depth verified')
+console.log('31 registered blocks, group, centered icons, pole mount depth verified')
 
 for(const id of kinds.slice(0,10)){
  const geo=JSON.parse(fs.readFileSync('RP/models/blocks/'+id.slice(4)+'.geo.json'))['minecraft:geometry'][0]
@@ -114,7 +208,7 @@ assert.equal(lib.visual(0,9,true),0)
 console.log('All countdown devices: 9/10, 99/100, 159, amber 3/2/1 and display phase tests passed')
 
 const tiles=new Set()
-for(const id of [...kinds,"lds:solar"]){
+for(const id of [...kinds.slice(0,12),"lds:solar"]){
  const k=id.slice(4)
  const item=JSON.parse(fs.readFileSync('BP/blocks/'+k+'.json'))['minecraft:block'].components['minecraft:item_visual']
  assert.equal(item.material_instances['*'].texture,'ld_signal_icons')
@@ -124,7 +218,7 @@ for(const id of [...kinds,"lds:solar"]){
  assert.deepEqual(uv.south.uv_size,[64,64])
  tiles.add(uv.north.uv.join(','))
 }
-assert.equal(tiles.size,kinds.length+1)
+assert.equal(tiles.size,13)
 console.log('All 13 inventory badges have independent UVs on both faces')
 
 
@@ -166,7 +260,7 @@ for(const k of ['box','large_box']){
 console.log('Cabinet texture coordinates verified; solar second in the same collapsible group')
 
 // Count model quads across all states, excluding inventory badges.
-const budgets={round:245,left:245,through:245,right:245,uturn:245,bike:245,bike_left:245,solar:933,tram:254,ped:171,timer:157,screen:123,box:64,large_box:94,ped_button:32,pole:6,arm_x:18}
+const budgets={vms:11,its_camera:26,its_flash:15,its_dome:26,its_rsu:25,its_radar:15,its_lidar:25,ped_column:37,led_pole:6,led_arm:6,led_tile:1,road_stud:1,rail_base:130,rail_signal:200,round:245,left:245,through:245,right:245,uturn:245,bike:245,bike_left:245,solar:933,tram:254,ped:171,timer:157,screen:123,box:64,large_box:94,ped_button:32,pole:6,arm_x:18}
 let quads=0
 for(const [k,limit] of Object.entries(budgets)){
  const model=JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry'][0]
@@ -181,3 +275,123 @@ for(const [k,limit] of Object.entries(budgets)){
  quads+=count
 }
 console.log('World geometry quads across all states:',quads)
+
+
+for(let i=0;i<4;i++){
+ const png=fs.readFileSync('RP/textures/blocks/ld_strip'+i+'.png')
+ assert.equal(png.readUInt32BE(16),16)
+ assert.equal(png.readUInt32BE(20),16)
+ assert.equal(png[24],1)
+ assert.equal(png[25],3)
+ assert.equal(png.readUInt32BE(png.indexOf('PLTE')-4),6)
+}
+console.log('4 shared 16x16 indexed textures, 1 bit per pixel, 2 palette entries each')
+
+{
+ const msg='一二三四五六七八九十甲乙丙丁戊己庚辛壬癸'
+ const frames=(mode,s=msg)=>{
+  const p=lib.captionPlan(s,[mode,1,0,true])
+  return Array.from({length:p.count},(_,i)=>lib.captionFrame(p,i))
+ }
+ assert.deepEqual(frames(1).slice(0,2),[['一二三四五六'],['二三四五六七']])
+ assert.deepEqual(frames(2),frames(1).reverse())
+ assert.deepEqual(frames(3),[['一二三四五六','七八九十甲乙'],['七八九十甲乙','丙丁戊己庚辛'],['丙丁戊己庚辛','壬癸']])
+ assert.deepEqual(frames(4),frames(3).reverse())
+ assert.deepEqual(frames(5),[frames(3)[0],frames(3)[2]])
+ assert.deepEqual(frames(6),[frames(3)[0],['',''],frames(3)[2],['','']])
+ for(let m=1;m<=6;m++)for(let n=1;n<=64;n++){
+  const s='🚦'.repeat(n)
+  const rows=frames(m,s)
+  assert(rows.some(r=>r.join('').includes('🚦')))
+  assert(rows.every(r=>r.length<=2&&r.every(t=>Array.from(t).length<=6&&!t.includes('�'))))
+ }
+ for(const m of [1,2])assert.equal(frames(m,'停车').at(-1)[0].trim(),'停车')
+ for(let speed=0;speed<3;speed++)for(let hold=0;hold<=5;hold++){
+  const p=lib.captionPlan(msg,[1,speed,hold,true])
+  assert.equal(p.period,[15,10,5][speed]);assert.equal(p.hold,hold*20)
+ }
+ console.log('Screen directions, pages, blinking, 1–64 Unicode characters, three speeds and 0–5 s holds passed')
+}
+
+for(let code=0;code<=327;code++)for(const single of [false,true]){
+ const n=lib.visual(code,6,true,0,single)
+ assert.equal(lib.timerValue(code,true,single,0),n)
+ for(let filter=1;filter<=4;filter++){
+  const allowed=filter===1?code<325:filter===2?code<=159:filter===3?code>=160&&code<325:code>=325
+  assert.equal(lib.timerValue(code,true,single,filter),allowed?n:0)
+  assert.equal(lib.timerValue(code,false,single,filter),0)
+ }
+}
+assert.equal(lib.columnValue(65,0,true),225)
+assert.equal(lib.columnValue(224,1,true),545)
+assert.equal(lib.columnValue(324,1,true),643)
+assert.equal(lib.columnValue(327,0,true),160)
+assert.equal(lib.columnValue(321,0,true),320)
+console.log('Timer filters, final-nine option and pedestrian column states passed')
+
+{
+ const atlas=fs.readFileSync('RP/textures/blocks/ld_its.png')
+ assert.equal(atlas[24],2);assert.equal(atlas[25],3)
+ assert.equal(atlas.readUInt32BE(atlas.indexOf('PLTE')-4),12)
+ console.log('6 native mounts, 4 side rotations, 4 supports, 64 x 64 shared 2-bit atlas passed')
+}
+
+{
+ const msg='一二三四五六七八九十甲乙丙丁戊己庚辛壬癸'
+ for(const width of [2,4,9,18,36,64])for(let mode=1;mode<=6;mode++)for(const loop of [false,true]){
+  const p=lib.boardPlan(msg,[mode,1,0,loop],width)
+  const frames=Array.from({length:p.count},(_,i)=>lib.captionFrame(p,i))
+  assert(frames.every(lines=>lines.length<=2&&lines.every(s=>Array.from(s).length<=width)))
+  for(const c of msg)assert(frames.some(rows=>rows.join('').includes(c)))
+  if(loop&&mode<=4)for(let i=0;i<frames.length;i++){
+   const a=frames[i],b=frames[(i+1)%frames.length]
+   if(mode===1)assert.equal(a[0].slice(1),b[0].slice(0,-1))
+   if(mode===2)assert.equal(b[0].slice(1),a[0].slice(0,-1))
+   if(mode===3)assert.equal(a[1],b[0])
+   if(mode===4)assert.equal(a[0],b[1])
+  }
+ }
+ console.log('VMS: 6 widths, all motion modes, both loop settings, horizontal and vertical wrap verified')
+}
+
+{
+ const {rotateTiming,waveOffset,teeTiming,timingReport,standard}=lib
+ const tee=rotateTiming(teeTiming,1,1)
+ assert.equal(tee.shape,2)
+ assert.equal(compile(tee.pattern).rows[0].bits,'GRGGRRRR')
+ assert.equal(rotateTiming(tee.pattern,tee.shape,3).pattern,teeTiming)
+ assert.equal(rotateTiming(DEFAULT,0,2).pattern,DEFAULT)
+ assert.equal(rotateTiming(teeTiming,1,2).shape,3)
+ const bad=timingReport(compile('10 GRRGGRRG'),0,[{kind:2,pole:3,face:1,group:0},{kind:1,pole:1,face:2,group:0},{kind:10,group:3,show:true}])
+ assert(bad.risks.some(s=>s.includes('南北直行与东西直行')))
+ assert(bad.notes.some(s=>s.includes('朝向与通道')))
+ assert(bad.notes.some(s=>s.includes('灯型与通道')))
+ assert(bad.notes.some(s=>s.includes('行人灯')))
+ assert(bad.notes.some(s=>s.includes('未见灯头')))
+ assert.equal(timingReport(compile(DEFAULT),0,[]).risks.length,0)
+ assert.equal(timingReport(compile(teeTiming),1,[]).risks.length,0)
+ assert(!timingReport(compile(teeTiming),1,[]).notes.find(s=>s.includes('侧未识别')).includes('北'))
+ const pattern=standard(38,12)
+ const source={pattern,offset:0}
+ const plan=compile(pattern)
+ assert.equal(plan.total,120)
+ for(const [i,offset] of [0,84,48,12,96].entries()){
+  const w=waveOffset(source,pattern,0,400*i,40)
+  assert.equal(w.offset,offset)
+  assert.equal(w.start,36*i%120)
+  const values=new Uint16Array(8)
+  frame(plan,w.travel*2,0,w.offset,values)
+  assert.equal(values[0],159+38)
+ }
+ const rotated=rotateTiming(pattern,0,1).pattern
+ for(const g of [0,4])for(const offset of [0,17,119])for(const local of [pattern,rotated]){
+  const w=waveOffset({pattern,offset},local,g,400,40)
+  const values=new Uint16Array(8)
+  frame(compile(local),2*(120+(g?60:0)-offset+w.travel),0,w.offset,values)
+  assert.equal(values[g],197)
+ }
+ assert.throws(()=>waveOffset(source,pattern,0,400,0))
+ assert.throws(()=>waveOffset(source,DEFAULT,0,400,40))
+ assert.throws(()=>waveOffset(source,pattern,0,-1,40))
+ console.log('Junctions: T rotation, conflict and binding checks, green arrivals over five intersections and both axes passed')
+}
