@@ -1,0 +1,10 @@
+{
+  "name": "ldsignal",
+  "version": "1.4.4",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs && node mock.mjs"
+  }
+}
