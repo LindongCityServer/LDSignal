@@ -14,6 +14,8 @@ class CustomForm {constructor(){fields.length=0;for(const k in buttons)delete bu
 class ObservableString {constructor(v){this.v=v}getData(){return this.v}}
 const shapes=new Set()
 class DebugText{
+ textBackfaceVisible=true
+ backfaceVisible=true
  constructor(p,line){this.p=p;this.line=line}
  setText(line){this.line=line}
  remove(){shapes.delete(this)}
@@ -143,6 +145,7 @@ await click(-1107)
 assert.deepEqual(fields.slice(1,7).map(f=>f.v),['请按信号通行','','停止进入','待行区','左转进入','待行区'])
 fields[1].v='请按信号通行';fields[2].v='1111';action('保存')
 const [top,bottom]=screenShapes()
+assert(screenShapes().every(s=>s.depthTest&&!s.textBackfaceVisible&&!s.backfaceVisible))
 assert.equal(screenShapes().length,2)
 assert.equal(top.line,'§c请按信号通行');assert.equal(bottom.line,'§c1111')
 assert.equal(top.p.x,bottom.p.x);assert.equal(top.p.z,bottom.p.z)
@@ -180,6 +183,7 @@ api.updateViewers([watcher]);api.illuminate(d,unit,71)
 assert.equal(shapes.size,2)
 const [ledLamp,digit]=[...shapes]
 assert.equal(ledLamp.line.charCodeAt(0),0xeab3)
+const rear={dimension:d,location:{x:-1160,y:75,z:-202}}
 const projected=shape=>shape.scale*246/2.1
 assert(Math.abs(projected(ledLamp)-71)<1)
 assert(Math.abs(projected(digit)-72)<1)
@@ -190,6 +194,17 @@ assert.equal(digit.line.charCodeAt(0),0xea00+70)
 api.illuminate(d,unit,322)
 assert.equal(shapes.size,1)
 assert.equal(digit.line.charCodeAt(0),0xeb01)
+api.illuminate(d,unit,70)
+for(const [players,expected] of [[[watcher,rear],[watcher]],[[rear],[]],[[rear,watcher],[watcher]],[[watcher],[watcher]]]){
+ api.updateViewers(players)
+ assert.equal(shapes.size,expected.length?2:0)
+ for(const shape of shapes){
+  assert.equal(shape.defaultVisibleToAll,false)
+  assert.deepEqual(shape.visibleTo,expected)
+ }
+}
+assert([...shapes].every(s=>s.depthTest&&!s.textBackfaceVisible&&!s.backfaceVisible))
+assert([...shapes].some(s=>s.line.charCodeAt(0)===0xea00+70))
 api.illuminate(d,unit,0);assert.equal(shapes.size,0)
 unit.kind=6;api.illuminate(d,unit,327)
 assert.equal([...shapes][0].line.charCodeAt(0),0xeaa3)
@@ -206,7 +221,14 @@ console.log('Retained LED overlays, color, blink, timer, daytime and cleanup OK'
 api.updateViewers([watcher])
 const tower={d,p:{x:-1160,y:76,z:-209},lastPhase:0,mode:2}
 api.renderSolar(tower,0,new Uint16Array(8))
+assert.equal(shapes.size,6)
+const cardinal=[watcher,{dimension:d,location:{x:-1166,y:75,z:-208.5}},rear,{dimension:d,location:{x:-1153,y:75,z:-208.5}}]
+const centred=cardinal.map(v=>({...v,location:{...v.location,x:v===watcher||v===rear?-1159.5:v.location.x}}))
+blocks.set(-1160,{typeId:'lds:solar'})
+api.updateViewers(centred)
 assert.equal(shapes.size,12)
+for(const shape of shapes)assert.deepEqual(shape.visibleTo,[centred[[180,90,0,-90].indexOf(shape.rotation.y)]])
+console.log('Front-only audience, opposing players and four independent solar faces OK')
 for(const yaw of [0,90,180,-90]){
  const stack=[...shapes].filter(v=>v.rotation.y===yaw)
  assert.equal(stack.length,3)

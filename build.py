@@ -7,11 +7,11 @@ def put(p,obj):
  p.parent.mkdir(exist_ok=True,parents=True)
  p.write_text(json.dumps(obj,ensure_ascii=False,separators=(',',':')),encoding='utf8')
 def uid(i):return 'ca36ea42-b162-44f5-8db0-e964c466a10'+str(i)
-v=[1,4,4]
+v=[1,4,8]
 def mod(i,t):return dict(uuid=uid(i),type=t,version=v)
 for pack in ('BP','RP'):
  bp=pack=='BP'
- m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.4.4',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
+ m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.4.8',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
  if bp:
   m['modules'].append(dict(mod(4,'script'),language='javascript',entry='scripts/main.js'))
   m['dependencies']=[dict(uuid=uid(0),version=v),dict(module_name='@minecraft/server',version='2.11.0'),dict(module_name='@minecraft/debug-utilities',version='1.0.0-beta'),dict(module_name='@minecraft/server-ui',version='2.4.0-beta')]
@@ -83,6 +83,12 @@ for pixels,sign in [(left,-1),(right,1)]:
 p=root/'RP/textures/blocks/ld_signal.png'
 p.parent.mkdir(parents=True,exist_ok=True)
 img.save(p,bits=4,transparency=12)
+# Keep the MER in the server resource pack too, even without an optional overlay.
+mask=img.point([255 if i in (3,4,5) else 0 for i in range(256)],'L')
+mer=Image.merge('RGB',(Image.new('L',img.size,0),mask,Image.new('L',img.size,195)))
+mer.save(p.with_name('ld_signal_mer.png'),optimize=True)
+put('RP/textures/blocks/ld_signal.texture_set.json',{'format_version':'1.16.100',
+ 'minecraft:texture_set':dict(color='ld_signal',metalness_emissive_roughness='ld_signal_mer')})
 from cabinet import cabinet_texture,cabinet_model
 cabinet_texture(root)
 put('RP/textures/terrain_texture.json',dict(resource_pack_name='ldsignal',texture_name='atlas.terrain',texture_data=dict(ld_cabinet=dict(textures='textures/blocks/ld_cabinet'),ld_signal=dict(textures='textures/blocks/ld_signal'),ld_signal_icons=dict(textures='textures/blocks/ld_signal_icons'))))
@@ -269,6 +275,10 @@ for kind,title in [('box','小型控制箱 · 48 格'),('large_box','大型控�
  geo='geometry.lds_'+kind
  def model(identifier,parts):
   return dict(description=dict(identifier=identifier,texture_width=256 if kind.endswith("box") else 512,texture_height=256 if kind.endswith("box") else 512,visible_bounds_width=3,visible_bounds_height=2,visible_bounds_offset=[0,.5,0]),bones=[dict(name=n,pivot=[0,8,0],cubes=a) for n,a in parts.items()])
+ # Only the front of each seven-segment LED carries an emissive surface.
+ for name,parts in bones.items():
+  if len(name)==3 and name[0] in 'tu' and name[1] in 'abcdefg' and name[2] in '345':
+   for piece in parts:piece['uv']={'north':piece['uv']['north']}
  # The inventory uses a centered, illuminated view. Only the world model has a bracket.
  variants=[]
  if kind not in ('box','large_box'):

@@ -1,8 +1,8 @@
-# LD Signal 1.4.4 · 临东交通信号
+# LD Signal 1.4.8 · 临东交通信号
 
 用于 Minecraft 基岩版的路口信号系统。17 种自定义方块支持车辆、行人、非机动车和有轨电车共用配时。
 
-[下载 v1.4.4 安装包](https://github.com/LindongCityServer/LDSignal/releases/download/v1.4.4/LD-Signal.mcaddon) · [模型预览](models-142.png) · [人行灯动画](walk-141.gif)
+[下载 v1.4.8 安装包](https://github.com/LindongCityServer/LDSignal/releases/download/v1.4.8/LD-Signal.mcaddon) · [模型预览](models-142.png) · [人行灯动画](walk-141.gif)
 
 基岩版 1.26.60.6，开启行为包、资源包和 Beta API。使用自定义方块、4 位索引贴图，无灯具实体。
 
@@ -43,7 +43,7 @@
 在所有车辆灯头与独立读秒器上，右键开启「仅最后 9 秒显示」，10 秒及以上时数字熄灭，9 至 1 在右侧显示。总显示开关优先。
 
 `lds:screen` 是联动提示屏，宽 1.85 格、高 1 格。右键分别填写红、黄、绿灯的上行和下行，每行最多 6 字。只填一行时上下居中，连续输入 7–12 字会自动分成两行，全部留空时熄屏。默认跟随同向直行，绿灯时显示「左转进入待行区」。此预设适合直行后放左转的路口。提示只依赖所选灯组，请按实际配时编辑。展开「调整方向和灯杆分组」可以换组。
-文字通过 [DebugText](https://learn.microsoft.com/en-us/minecraft/creator/scriptapi/minecraft/debug-utilities/debugtext?view=minecraft-bedrock-experimental) 渲染，BDS 需允许 `@minecraft/debug-utilities`。仅在屏幕切换消息时更新，拆屏、解绑、关闭和休眠时清除。命令替换和区块卸载由每 60 tick 的活跃提示屏检查处理。
+文字通过 [DebugText](https://learn.microsoft.com/en-us/minecraft/creator/scriptapi/minecraft/debug-utilities/debugtext?view=minecraft-bedrock-experimental) 渲染，BDS 需允许 `@minecraft/debug-utilities`。按 F1 隐藏界面会同时隐藏动态字幕和字形补亮。仅在屏幕切换消息时更新，拆屏、解绑、关闭和休眠时清除。命令替换和区块卸载由每 60 tick 的活跃提示屏检查处理。
 
 ## 右键设置
 
@@ -103,11 +103,11 @@ npm test
 
 ## 普通画质夜间补亮
 
-普通灯 48 格、太阳能灯 32 格内按玩家位置启用 DebugText 字形叠加。太阳能灯同时维护四个方向的灯面，最多 12 个图形。日夜都启用，避免客户端夜景与服务器时间不同步。灯色和数字共用两张索引字形页。灯面和数字各最多一个图形，切换时复用，远离或拆除后清理。不使用灯具实体或方块光源。客户端字体资源冲突或不显示调试文字时仍保留基础方块图案，实机亮度和对齐待验证。
+普通灯 48 格、太阳能灯 32 格内按玩家位置启用 DebugText 字形叠加。每面共用一份可见玩家列表。某一面没有玩家观看时会释放该面的补亮对象，回到正面后按当前灯态重建。太阳能灯四面独立判断，最多 12 个图形。日夜都启用，避免客户端夜景与服务器时间不同步。灯色和数字共用两张索引字形页。灯面和数字各最多一个图形，切换时复用，远离或拆除后清理。不使用灯具实体或方块光源。客户端字体资源冲突或不显示调试文字时仍保留基础方块图案，实机亮度和对齐待验证。
 
 ## 可选夜间材质
 
-运行 python lighting.py 生成 [RTX](https://github.com/LindongCityServer/LDSignal/releases/download/v1.4.4/LD-Signal-RTX.mcpack) 和 [Vibrant Visuals](https://github.com/LindongCityServer/LDSignal/releases/download/v1.4.4/LD-Signal-PBR.mcpack) 两种资源包。按客户端渲染模式选择一个，放在 LD Signal RP 之上。MER 贴图只对红黄绿像素设置自发光，DebugText 字幕由客户端单独绘制。普通画质没有新增方块光源。仅验证了贴图通道及包结构，光追实机效果待测。
+运行 python lighting.py 生成 [RTX](https://github.com/LindongCityServer/LDSignal/releases/download/v1.4.8/LD-Signal-RTX.mcpack) 和 [Vibrant Visuals](https://github.com/LindongCityServer/LDSignal/releases/download/v1.4.8/LD-Signal-PBR.mcpack) 两种资源包。按客户端渲染模式选择一个，放在 LD Signal RP 之上。MER 贴图只对红黄绿像素设置自发光，DebugText 字幕由客户端单独绘制。普通画质没有新增方块光源。仅验证了贴图通道及包结构，光追实机效果待测。
 
 ## 许可证
 

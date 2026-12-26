@@ -28,6 +28,7 @@ function activate(c){
   if(live.has(c))return
   live.add(c);lane(c).add(c)
   if(timer===undefined)timer=system.runInterval(()=>{
+    if(cursor%5===0&&(ledHosts.size||screens.size))refreshFaces(world.getAllPlayers())
     const q=lanes[cursor],t=half()
     cursor=(cursor+1)%10
     for(const box of q)render(box,t)
@@ -91,7 +92,9 @@ function unpack(p,str,r=48){
    n=Math.floor(n/(extra?12:wide?10:7))
    const z=p.z+n%base-r
    n=Math.floor(n/base)
-   list.push({x:p.x+Math.floor(n/base)-r,y:p.y+n%base-r,z,kind,pole,group,show,...(single?{single}:{} )})
+   const device={x:p.x+Math.floor(n/base)-r,y:p.y+n%base-r,z,kind,pole,group,show}
+   if(single)device.single=true
+   list.push(device)
  }
  return list
 }
@@ -121,13 +124,24 @@ function persist(c,remove=false){
  c.paged=true
  if(!remove)cells.get(c.cell)?.add(id)
 }
+// Plans are immutable. Bound the cache even if every junction is unique.
+const plans=new Map()
+function sharedPlan(pattern){
+ let plan=plans.get(pattern)
+ if(!plan){
+  plan=compile(pattern)
+  if(plans.size>=16)plans.delete(plans.keys().next().value)
+  plans.set(pattern,plan)
+ }
+ return plan
+}
 function wake(c,page){
  if(!c.list){
    const [templates,rows]=page||readPage(section(c.d,c.p))
    let [mode,pattern,offset,i,extended]=rows[slot(c.p)]
    if(pattern===legacy)pattern=DEFAULT
    if(c.solar)c.lastPhase=-1
-   Object.assign(c,{mode,pattern,offset,extended,plan:compile(pattern),dirty:true,list:unpack(c.p,templates[i],radius(c))})
+   Object.assign(c,{mode,pattern,offset,extended,plan:sharedPlan(pattern),dirty:true,list:unpack(c.p,templates[i],radius(c))})
  }
  activate(c)
 }
@@ -180,6 +194,7 @@ function clearText(e){
  }
  }
  screens.delete(e)
+ e.panelView=undefined
  e.text=undefined
 }
 function checkScreens(){
@@ -218,6 +233,7 @@ function drawText(d,b,e,n){
   const [x,z]=normals[face]
   e.text=[]
   screens.set(e,d)
+  e.panelView={face,depth:.557,range:Infinity,parts:e.text}
   // DebugText anchors above the visual centre of its glyphs. Calibrated from
   // the 1-block panel: 82 px of vertical drift at 735 px/block and scale 7/6.
   for(const [i,row] of rows.entries()){
@@ -227,11 +243,15 @@ function drawText(d,b,e,n){
    text.useRotation=true
    text.rotation={x:0,y:[180,90,0,-90][face],z:0}
    text.depthTest=true
+   if("textBackfaceVisible" in text)text.textBackfaceVisible=false
+   if("backfaceVisible" in text)text.backfaceVisible=false
    text.backgroundColorOverride={red:0,green:0,blue:0,alpha:0}
    text.scale=scale
-   debugDrawer.addShape(text,d)
    e.text.push(text)
+   text.defaultVisibleToAll=false
+   debugDrawer.addShape(text,d)
   }
+  setAudience(d,e,e.panelView)
  }else{
   for(const [i,text] of e.text.entries()){
    text.setText(color+rows[i])
@@ -278,41 +298,100 @@ function nearLED(d,p,r=48){
  return false
 }
 function dropLED(host,k){
- const part=host.get(k)
+ const part=host[k]
  if(!part)return
  try{part.text.remove()}catch{try{debugDrawer.removeShape(part.text)}catch{}}
- host.delete(k)
+ host[k]=undefined
 }
 function clearLED(e){
  const host=ledHosts.get(e)
  if(!host)return
- for(const k of host.keys())dropLED(host,k)
+ for(let i=0;i<host.length;i++)dropLED(host,i)
  ledHosts.delete(e)
 }
+const nobody=[]
+// An array replaces the per-device Map. One audience per emitting face.
+function syncFace(d,e,host,face,solar){
+ const slot=solar?face:0
+ const prev=solar?host.faces[slot]:host.audience
+ const list=audience(d,e,face,solar?-.167:.54,solar?1024:2304,prev)
+ if(list===prev)return false
+ if(solar)host.faces[slot]=list
+ else host.audience=list
+ const start=slot*3,end=start+(solar?3:2)
+ for(let k=start;k<end;k++){
+  if(!host[k])continue
+  if(!list.length)dropLED(host,k)
+  else host[k].text.visibleTo=list
+ }
+ return !prev?.length&&list.length>0
+}
+function makeHost(d,e,solar){
+ const host=[]
+ host.d=d;host.type=solar?solarId:kinds[e.kind]
+ if(solar)host.faces=[]
+ ledHosts.set(e,host)
+ return host
+}
+// Test against the actual emitting plane, not the block centre. The pole
+// mount is behind the anchor, while each solar lens projects outwards.
+function setAudience(d,e,view){
+ const list=audience(d,e,view.face,view.depth,view.range,view.audience)
+ if(list===view.audience)return
+ for(const text of view.parts)text.visibleTo=list
+ view.audience=list
+}
+function audience(d,e,face,depth,range,prev){
+ const [x,z]=normals[face]
+ let i=0,next
+ for(const v of viewers){
+  if(v.d!==d.id||dist(e,v.p)>range)continue
+  if((v.p.x-e.x-.5)*x+(v.p.z-e.z-.5)*z+depth<=.025)continue
+  if(!next&&prev?.[i]!==v.player)next=prev?prev.slice(0,i):[]
+  if(next)next.push(v.player)
+  i++
+ }
+ if(!i)return nobody
+ if(!next&&prev?.length===i)return prev
+ return next??prev.slice(0,i)
+}
+function refreshFaces(players,force=false){
+ let changed=force||players.length!==viewers.length
+ for(let i=0;i<players.length;i++){
+  const player=players[i],p=player.location,d=player.dimension.id,v=viewers[i]
+  if(v&&v.player===player&&v.d===d&&v.p.x===p.x&&v.p.z===p.z&&v.p.y===p.y)continue
+  if(v){v.player=player;v.p=p;v.d=d}
+  else viewers[i]={player,p,d}
+  changed=true
+ }
+ if(!changed)return
+ viewers.length=players.length
+ for(const [e,host] of ledHosts){
+  try{
+   if(host.faces){
+    for(let i=0;i<4;i++)if(syncFace(host.d,e,host,i,true))solarFace(host,e,i)
+   }else if(syncFace(host.d,e,host,host.face,false))drawLED(host,e,host.value)
+  }catch(err){ledError(e,err)}
+ }
+ for(const [e,d] of screens){
+  try{setAudience(d,e,e.panelView)}catch{clearText(e);e.last=-1}
+ }
+}
 function updateViewers(players){
- // Client sky and server time can differ. Only distance and lamp state matter.
- viewers=players.map(p=>({d:p.dimension.id,p:p.location}))
+ refreshFaces(players)
  for(const [e,host] of ledHosts){
   let keep=false
-  try{keep=nearLED(host.d,e)&&host.d.getBlock(e)?.typeId===host.type}catch{}
+  try{keep=nearLED(host.d,e,host.faces?32:48)&&host.d.getBlock(e)?.typeId===host.type}catch{}
   if(!keep)clearLED(e)
  }
 }
 // EA/EB glyphs occupy 246 px at scale 2.1 with a 135 px/block projection.
 // Keep the measured glyph advance separate from ordinary CJK screen text.
 const ledScale=135*2.1/246
-function glyph(d,e,slot,face,h,code,width,solar=false){
- const scale=width*ledScale
- let host=ledHosts.get(e)
- if(!code){
-  if(host){dropLED(host,slot);if(!host.size)ledHosts.delete(e)}
-  return
- }
- if(!host){
-  host=new Map();host.d=d;host.type=solar?solarId:kinds[e.kind]
-  ledHosts.set(e,host)
- }
- const prev=host.get(slot)
+function glyph(host,e,slot,face,h,code,width,solar=false){
+ const d=host.d,scale=width*ledScale
+ if(!code){dropLED(host,slot);return}
+ const prev=host[slot]
  if(prev&&prev.face===face&&prev.h===h&&prev.scale===scale){
   if(prev.code!==code){prev.text.setText(String.fromCharCode(code));prev.code=code}
   return
@@ -325,10 +404,15 @@ function glyph(d,e,slot,face,h,code,width,solar=false){
  text.useRotation=true
  text.rotation={x:0,y:[180,90,0,-90][face],z:0}
  text.depthTest=true
+ if("textBackfaceVisible" in text)text.textBackfaceVisible=false
+ if("backfaceVisible" in text)text.backfaceVisible=false
  text.backgroundColorOverride={red:0,green:0,blue:0,alpha:0}
  text.scale=scale
+ const part={text,face,h,scale,code}
+ text.defaultVisibleToAll=false
+ text.visibleTo=solar?host.faces[face]:host.audience
  debugDrawer.addShape(text,d)
- host.set(slot,{text,face,h,scale,code})
+ host[slot]=part
 }
 function ledError(e,err){
  clearLED(e)
@@ -338,21 +422,32 @@ function illuminate(d,e,n){
  if(e.kind===9)return
  if(!n||!normals[e.face]||!nearLED(d,e)){clearLED(e);return}
  try{
+  let host=ledHosts.get(e)
+  if(!host||host.face!==e.face){
+   if(host)clearLED(e)
+   host=makeHost(d,e,false)
+   host.face=e.face
+   syncFace(d,e,host,e.face,false)
+  }else if(host.value===n)return
+  host.value=n
+  if(host.audience.length)drawLED(host,e,n)
+ }catch(err){ledError(e,err)}
+}
+function drawLED(host,e,n){
   if(e.kind===11){
-   glyph(d,e,0,e.face,n===1?.5859375:n===2?0:-.5859375,0xead1+n,.525)
+   glyph(host,e,0,e.face,n===1?.5859375:n===2?0:-.5859375,0xead1+n,.525)
    return
   }
   if(e.kind===5){
    const style=n===1?5:n===2?6:9
-   glyph(d,e,0,e.face,n===1?.30625:-.30625,0xeab0+style*3+(n===1?0:2),.56)
+   glyph(host,e,0,e.face,n===1?.30625:-.30625,0xeab0+style*3+(n===1?0:2),.56)
    return
   }
   const color=n===320||n>=325?1:n<=159||n===319?0:2
   const num=n>=325?n-324:n>=322?n-321:n>=319?0:n>=160?n-159:n
   const base=color===1?0xeaa0:color===2?0xeb00:0xea00
-  if(e.kind!==6)glyph(d,e,0,e.face,(1-color)*.5859375,n<=321?0xeab0+3*e.kind+color:0,.525)
-  glyph(d,e,1,e.face,0,num?base+num:0,e.kind===6?1.2458:.5355)
- }catch(err){ledError(e,err)}
+  if(e.kind!==6)glyph(host,e,0,e.face,(1-color)*.5859375,n<=321?0xeab0+3*e.kind+color:0,.525)
+  glyph(host,e,1,e.face,0,num?base+num:0,e.kind===6?1.2458:.5355)
 }
 function renderSolar(c,t,arr){
  const phase=c.mode===3?1:c.mode===2?0:c.mode===1?(t%2?1:2):solarPhase(arr)
@@ -368,14 +463,24 @@ function renderSolar(c,t,arr){
  }
  const p=c.p
  if(phase===1||!nearLED(c.d,p,32)){clearLED(p);return}
- for(let i=0;i<4;i++){
-  for(let j=0;j<3;j++){
-   const start=3+6*(i%2)+(j===0?3:0)
-   const color=phase===2||phase===start+2?1:phase===start?2:0
-   const code=phase===start+1?0:0xeab0+(j+1)*3+color
-   try{glyph(c.d,p,i*3+j,i,(26.04-j*4.24)/16-.5,code,3.88/16,true)}
-   catch(err){ledError(p,err);return}
+ try{
+  let host=ledHosts.get(p)
+  if(host?.value===phase)return
+  if(!host){
+   host=makeHost(c.d,p,true)
+   for(let i=0;i<4;i++)syncFace(c.d,p,host,i,true)
   }
+  host.value=phase
+  for(let i=0;i<4;i++)if(host.faces[i].length)solarFace(host,p,i)
+ }catch(err){ledError(p,err)}
+}
+function solarFace(host,p,i){
+ const phase=host.value
+ for(let j=0;j<3;j++){
+  const start=3+6*(i%2)+(j===0?3:0)
+  const color=phase===2||phase===start+2?1:phase===start?2:0
+  const code=phase===start+1?0:0xeab0+(j+1)*3+color
+  glyph(host,p,i*3+j,i,(26.04-j*4.24)/16-.5,code,3.88/16,true)
  }
 }
 // Only junctions with buttons allocate transient request state. Never advance a vehicle phase.
@@ -446,10 +551,10 @@ function refresh(){
   epoch++
   const players=world.getAllPlayers()
   updateViewers(players)
-  for(const player of players)nearby(player.dimension,player.location,128)
+  for(const v of viewers)nearby(v.player.dimension,v.p,128)
   for(const [id,{d,x,y,z}] of loaded){
     const center={x:x+7.5,y:y+7.5,z:z+7.5}
-    if(players.some(p=>p.dimension.id===d.id&&dist(p.location,center)<=160**2))continue
+    if(nearLED(d,center,160))continue
     const set=cells.get(cell(d,x>>7,z>>7))
     if(set)for(const c of set)if(typeof c!=='string'&&c.paged&&section(d,c.p)===id){
       set.delete(c);boxes.delete(c.id)
@@ -494,7 +599,7 @@ function halt(){
   if(scan!==undefined)system.clearRun(scan)
   timer=scan=undefined
   indexed=false
-  loaded.clear();boxes.clear();cells.clear();live.clear();for(const q of lanes)q.clear();binding.clear()
+  plans.clear();loaded.clear();boxes.clear();cells.clear();live.clear();for(const q of lanes)q.clear();binding.clear()
 }
 function start(){
   updateViewers(world.getAllPlayers())
@@ -570,7 +675,7 @@ function controllerAt(b){
  const d=b.dimension,p=b.location,id=key(d,p)
  expand(section(d,p),d,p,0)
  if(!boxes.has(id)){
-  const solar=b.typeId===solarId,plan=compile(DEFAULT)
+  const solar=b.typeId===solarId,plan=sharedPlan(DEFAULT)
   const offset=solar?(plan.total-Math.floor(half()/2)%plan.total)%plan.total:0
   register({d,p,solar,large:b.typeId===cabinetTypes[1],mode:0,pattern:DEFAULT,plan,extended:true,offset,list:[]})
  }
@@ -822,7 +927,7 @@ async function panel(p,c,advanced=false){
   button('保存并运行所选模式',()=>{
    const pattern=simple?standard(Number(straight()),Number(left())):c.pattern
    if(simple&&![straight(),left()].every(v=>Number.isInteger(+v)&&+v>=4&&+v<=159))throw Error('绿灯时长请填 4–159 秒的整数')
-   const plan=compile(pattern)
+   const plan=sharedPlan(pattern)
    if(c.solar&&pattern!==c.pattern)c.offset=(plan.total-Math.floor(half()/2)%plan.total)%plan.total
    Object.assign(c,{mode:mode(),pattern,plan})
    save(c)
@@ -879,12 +984,12 @@ async function panel(p,c,advanced=false){
  for(const [mode,name] of modes.entries())button('保存并切换到'+name,()=>{
    const seconds=Number(offset())
    if(!Number.isInteger(seconds)||seconds<0||seconds>999)throw Error('偏移范围 0–999 秒')
-   const text=pattern().toUpperCase(),plan=compile(text)
+   const text=pattern().toUpperCase(),plan=sharedPlan(text)
    Object.assign(c,{mode,pattern:text,plan,offset:seconds,extended:extended()})
    save(c)
  })
  button('恢复默认配时并全红',()=>{
-   Object.assign(c,{mode:2,pattern:DEFAULT,plan:compile(DEFAULT),offset:0,extended:true})
+   Object.assign(c,{mode:2,pattern:DEFAULT,plan:sharedPlan(DEFAULT),offset:0,extended:true})
    save(c)
  })
  await f.show()

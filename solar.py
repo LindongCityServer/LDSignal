@@ -42,12 +42,13 @@ def solar(put,sprites,icons,blocks,names):
  cube(0,14.28,-1.56,2.56,1.04,.16,1)
  cube(-.46,14.27,-1.66,1.2,.53,.06,8)
  for i in range(2):cube(.44+i*.45,14.24,-1.67,.25,.25,.08,7)
- # Inclined photovoltaic panel. All layers rotate around the same hinge.
- bone('panel',pivot=[0,3.62,-3.7],rotation=[-32,0,0])
- cube(0,3.53,-3.7,11.9,.32,5.78,6)
- cube(0,3.73,-3.7,11.56,.11,5.43,14)
- for x in range(-4,5):cube(x*1.15,3.804,-3.7,.044,.038,5.4,15)
- for i in range(-2,3):cube(0,3.805,-3.7,11.5,.04 if i else .065,.05,15)['origin'][2]=round(-3.725+i*.9,4)
+ # Bedrock X pitch: outer edge rests on the deck, inner edge on the cabinet.
+ py,pz=3.76,-4.23
+ bone('panel',pivot=[0,py,pz],rotation=[37,0,0])
+ cube(0,py-.09,pz,11.9,.32,5,6)
+ cube(0,py+.11,pz,11.56,.11,4.65,14)
+ for x in range(-4,5):cube(x*1.15,py+.184,pz,.044,.038,4.62,15)
+ for i in range(-2,3):cube(0,py+.185,pz+i*.78,11.5,.04 if i else .065,.05,15)
  bone('tower')
  cube(0,21.73,0,4.46,13.44,4.46,0)
  cube(0,15.14,0,4.78,.36,4.78,1)
