@@ -314,17 +314,22 @@ const nobody=[]
 function syncFace(d,e,host,face,solar){
  const slot=solar?face:0
  const prev=solar?host.faces[slot]:host.audience
- const list=audience(d,e,face,solar?-.167:.54,solar?1024:2304,prev)
- if(list===prev)return false
+ const small=!solar&&e.kind!==5&&e.kind!==6&&e.kind!==11
+ const oldDigits=host.digits
+ const list=audience(d,e,face,solar?-.167:.54,solar?1024:2304,prev,small?host:null)
+ if(list===prev&&oldDigits===host.digits)return false
  if(solar)host.faces[slot]=list
  else host.audience=list
  const start=slot*3,end=start+(solar?3:2)
  for(let k=start;k<end;k++){
   if(!host[k])continue
-  if(!list.length)dropLED(host,k)
-  else host[k].text.visibleTo=list
+  const digit=small&&k===1
+  const target=digit?host.digits:list
+  if(target===(digit?oldDigits:prev))continue
+  if(!target.length)dropLED(host,k)
+  else host[k].text.visibleTo=target
  }
- return !prev?.length&&list.length>0
+ return (!prev?.length&&list.length>0)||(small&&!oldDigits?.length&&host.digits.length>0)
 }
 function makeHost(d,e,solar){
  const host=[]
@@ -341,16 +346,49 @@ function setAudience(d,e,view){
  for(const text of view.parts)text.visibleTo=list
  view.audience=list
 }
-function audience(d,e,face,depth,range,prev){
+// One centre-line probe per RTX viewer and sign, never per glyph or lamp.
+function blockedPanel(d,e,v,x,z,depth){
+ const eye=v.eye
+ const dx=e.x+.5-x*depth-eye.x,dy=e.y+.5-eye.y,dz=e.z+.5-z*depth-eye.z
+ const length=Math.sqrt(dx*dx+dy*dy+dz*dz)
+ if(length<.2||length>64)return false
+ try{
+  const hit=d.getBlockFromRay(eye,{x:dx/length,y:dy/length,z:dz/length},
+   {maxDistance:length-.08,includePassableBlocks:true,includeLiquidBlocks:false})
+  if(!hit)return false
+  const b=hit.block
+  return (b.x!==e.x||b.y!==e.y||b.z!==e.z)&&(b.typeId.startsWith('lds:')||b.isSolid===true)
+ }catch{return false}
+}
+function audience(d,e,face,depth,range,prev,small){
  const [x,z]=normals[face]
- let i=0,next
+ const old=small?.digits
+ let i=0,next,j=0,digits
  for(const v of viewers){
-  if(v.d!==d.id||dist(e,v.p)>range)continue
-  if((v.p.x-e.x-.5)*x+(v.p.z-e.z-.5)*z+depth<=.025)continue
+  if(v.d!==d.id)continue
+  const r2=dist(e,v.p)
+  if(r2>range)continue
+  const dx=v.p.x-e.x-.5,dz=v.p.z-e.z-.5
+  const front=dx*x+dz*z+depth
+  if(front<=.025)continue
+  // Keep the physical model at oblique angles where RTX draws overlays over the visor.
+  const panel=range===Infinity,side=Math.abs(dx*z-dz*x)
+  if(v.rtx){
+   const rise=v.eye.y-e.y-(depth<0?1.36:.5)
+   if(front<.55*side||rise>.56*front||rise < -1.1*front)continue
+   if(panel&&blockedPanel(d,e,v,x,z,depth))continue
+  }else if(!panel&&front<.18*side)continue
+  // Enter at 24 blocks, exit at 26. Reuse the face's distance calculation.
+  if(small&&(r2<=576||(r2<=676&&old?.includes(v.player)))){
+   if(!digits&&old?.[j]!==v.player)digits=old?old.slice(0,j):[]
+   if(digits)digits.push(v.player)
+   j++
+  }
   if(!next&&prev?.[i]!==v.player)next=prev?prev.slice(0,i):[]
   if(next)next.push(v.player)
   i++
  }
+ if(small)small.digits=!j?nobody:digits??(old.length===j?old:old.slice(0,j))
  if(!i)return nobody
  if(!next&&prev?.length===i)return prev
  return next??prev.slice(0,i)
@@ -359,9 +397,11 @@ function refreshFaces(players,force=false){
  let changed=force||players.length!==viewers.length
  for(let i=0;i<players.length;i++){
   const player=players[i],p=player.location,d=player.dimension.id,v=viewers[i]
-  if(v&&v.player===player&&v.d===d&&v.p.x===p.x&&v.p.z===p.z&&v.p.y===p.y)continue
-  if(v){v.player=player;v.p=p;v.d=d}
-  else viewers[i]={player,p,d}
+  let eye=p,rtx=false
+  try{rtx=player.graphicsMode==='RayTraced';if(rtx)eye=player.getHeadLocation?.()??p}catch{}
+  if(v&&v.player===player&&v.d===d&&v.p.x===p.x&&v.p.z===p.z&&v.p.y===p.y&&v.eye.y===eye.y&&v.rtx===rtx)continue
+  if(v){v.player=player;v.p=p;v.d=d;v.eye=eye;v.rtx=rtx}
+  else viewers[i]={player,p,d,eye,rtx}
   changed=true
  }
  if(!changed)return
@@ -410,7 +450,7 @@ function glyph(host,e,slot,face,h,code,width,solar=false){
  text.scale=scale
  const part={text,face,h,scale,code}
  text.defaultVisibleToAll=false
- text.visibleTo=solar?host.faces[face]:host.audience
+ text.visibleTo=solar?host.faces[face]:slot===1?(host.digits??host.audience):host.audience
  debugDrawer.addShape(text,d)
  host[slot]=part
 }
@@ -447,7 +487,7 @@ function drawLED(host,e,n){
   const num=n>=325?n-324:n>=322?n-321:n>=319?0:n>=160?n-159:n
   const base=color===1?0xeaa0:color===2?0xeb00:0xea00
   if(e.kind!==6)glyph(host,e,0,e.face,(1-color)*.5859375,n<=321?0xeab0+3*e.kind+color:0,.525)
-  glyph(host,e,1,e.face,0,num?base+num:0,e.kind===6?1.2458:.5355)
+  if(e.kind===6||host.digits.length)glyph(host,e,1,e.face,0,num?base+num:0,e.kind===6?1.2458:.5355)
 }
 function renderSolar(c,t,arr){
  const phase=c.mode===3?1:c.mode===2?0:c.mode===1?(t%2?1:2):solarPhase(arr)
@@ -546,7 +586,13 @@ function render(c,t){
 
 let epoch=0
 function refresh(){
-  if(screens.size)checkScreens()
+  if(screens.size){
+   checkScreens()
+   // A neighbouring obstruction may change while the viewer stands still.
+   if(viewers.some(v=>v.rtx))for(const [e,d] of screens){
+    try{setAudience(d,e,e.panelView)}catch{clearText(e);e.last=-1}
+   }
+  }
   if(!cells.size&&!live.size)return
   epoch++
   const players=world.getAllPlayers()

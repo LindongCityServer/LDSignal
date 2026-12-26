@@ -2,16 +2,18 @@ from pathlib import Path
 from PIL import Image
 import json, zipfile, io
 root=Path(__file__).resolve().parent
+from mesh import prune,visor
 def put(p,obj):
+ if p.endswith('.geo.json'):prune(obj['minecraft:geometry'][0])
  p=root/p
  p.parent.mkdir(exist_ok=True,parents=True)
  p.write_text(json.dumps(obj,ensure_ascii=False,separators=(',',':')),encoding='utf8')
 def uid(i):return 'ca36ea42-b162-44f5-8db0-e964c466a10'+str(i)
-v=[1,4,8]
+v=[1,4,11]
 def mod(i,t):return dict(uuid=uid(i),type=t,version=v)
 for pack in ('BP','RP'):
  bp=pack=='BP'
- m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.4.8',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
+ m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.4.11',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
  if bp:
   m['modules'].append(dict(mod(4,'script'),language='javascript',entry='scripts/main.js'))
   m['dependencies']=[dict(uuid=uid(0),version=v),dict(module_name='@minecraft/server',version='2.11.0'),dict(module_name='@minecraft/debug-utilities',version='1.0.0-beta'),dict(module_name='@minecraft/server-ui',version='2.4.0-beta')]
@@ -238,13 +240,7 @@ for kind,title in [('box','小型控制箱 · 48 格'),('large_box','大型控�
        cube(0,y,-2.15,.65,3.65,.08,7,bone,S+' == '+str(n))
        if angle:bones[bone][-1].update(pivot=[0,y,-2.15],rotation=[0,0,angle])
     else:face(y,-2.15,4.48,style,col,'lamp'+str(col),cond)
-    # Stepped rolled visor, open at the bottom. Taper the side cheeks.
-    cube(0,y+2.36,-7.70,1.96,.19,6.20,1)
-    for sign in (-1,1):
-     for x,dy,bw,bh,length in [ (1.27,2.16,.61,.32,6.08),(1.77,1.83,.41,.48,5.75),
-       (2.09,1.39,.26,.59,5.20),(2.29,.84,.2,.65,4.42),(2.4,.09,.18,.95,3.42),
-       (2.33,-.68,.18,.63,2.22)]:
-      cube(sign*x,y+dy,-1.5-length,bw,bh,length,1 if dy>1.6 else 0)
+    visor(lambda x,cy,w,h,length,col:cube(x,cy,-1.5-length,w,h,length,col),y)
   else:cube(0,8,-1.84,15.1,10,.07,2)
   if screen or big:
    cube(0,13.10,-6.42,15.42,.27,4.92,1)
@@ -336,7 +332,9 @@ with zipfile.ZipFile(root/'LD-Signal.mcaddon','w',8) as out:
   with zipfile.ZipFile(buf,'w',8) as z:
    z.write(root/'LICENSE','LICENSE')
    for f in (root/pack).rglob('*'):
-    if f.is_file():z.write(f,f.relative_to(root/pack))
+    rel=f.relative_to(root/pack)
+    if rel.as_posix() in ('particles/lds_led.json','textures/particle/lds_led.png'):continue
+    if f.is_file():z.write(f,rel)
   out.writestr('LD-Signal-'+pack+'.mcpack',buf.getvalue())
 print(p.stat().st_size,(root/'LD-Signal.mcaddon').stat().st_size)
 

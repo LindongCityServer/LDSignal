@@ -1,6 +1,7 @@
 """Generate the freestanding four-way controller as one block."""
 def solar(put,sprites,icons,blocks,names):
  from PIL import ImageDraw
+ from mesh import visor
  ident='lds:solar'
  blocks[ident]=dict(sound='metal')
  names.append('tile.lds:solar.name=LD Signal · 太阳能红绿灯（四向三灯）')
@@ -49,6 +50,8 @@ def solar(put,sprites,icons,blocks,names):
  cube(0,py+.11,pz,11.56,.11,4.65,14)
  for x in range(-4,5):cube(x*1.15,py+.184,pz,.044,.038,4.62,15)
  for i in range(-2,3):cube(0,py+.185,pz+i*.78,11.5,.04 if i else .065,.05,15)
+ # Printed cell separators only need the outward surface.
+ for strip in models[-1]['cubes'][2:]:strip['uv']={'up':strip['uv']['up']}
  bone('tower')
  cube(0,21.73,0,4.46,13.44,4.46,0)
  cube(0,15.14,0,4.78,.36,4.78,1)
@@ -64,10 +67,10 @@ def solar(put,sprites,icons,blocks,names):
   for y in [15.45,28.15]:cube(0,y,-2.28,4.26,.11,.12,7)
   for y in [26.04,21.8,17.56]:
    lens(y,-2.31,'round',2,3.97)
-   cube(0,y+2.01,-4.06,1.78,.18,3.68,1)
-   for sign in (-1,1):
-    for x,dy,w,h,length in [(1.12,1.84,.47,.29,3.55),(1.53,1.55,.35,.4,3.31),(1.81,1.16,.23,.5,2.96),(1.96,.68,.17,.55,2.4),(2.01,.02,.15,.8,1.83),(1.96,-.55,.16,.36,1.15)]:
-     cube(sign*x,y+dy,-2.22-length/2,w,h,length,1 if dy>1.5 else 0)
+   def shade(x,cy,w,h,length,col):
+    c=cube(x,cy,-2.22-length/2,w,h,length,col)
+    del c['uv']['south']
+   visor(shade,y,True)
   for row,(y,style) in enumerate(zip([26.04,21.8,17.56],['left','through','right'])):
    start=3+6*(face%2)+(3 if row==0 else 0)
    for col,spec in [(3,'!('+enabled([1,2,start,start+1,start+2])+')'),(4,enabled([2,start+2])),(5,enabled([start]))]:

@@ -25,7 +25,7 @@ class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
  const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
- const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
+ const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }
 function perm(states){return {getState:k=>states[k],withState:(k,v)=>perm({...states,[k]:v})}}
@@ -217,11 +217,57 @@ api.updateViewers([watcher]);unit.kind=1;api.illuminate(d,unit,71)
 world.getTimeOfDay=()=>6000;api.updateViewers([watcher])
 assert.equal(shapes.size,2)
 api.updateViewers([{dimension:d,location:{x:200,y:0,z:300}}]);assert.equal(shapes.size,0)
+// Small digit LOD is per player and never applies to a separate timer.
+const atDistance=n=>({dimension:d,location:{x:unit.x,y:unit.y,z:unit.z-n}})
+const distant=atDistance(36)
+api.updateViewers([distant]);api.illuminate(d,unit,45)
+assert.equal(shapes.size,1)
+api.updateViewers([watcher,distant])
+assert.equal(shapes.size,2)
+const currentDigit=[...shapes].find(t=>t.line.charCodeAt(0)===0xea00+45)
+assert.deepEqual(currentDigit.visibleTo,[watcher])
+watcher.location={...atDistance(25).location};api.updateViewers([watcher])
+assert(shapes.has(currentDigit))
+watcher.location={...atDistance(27).location};api.updateViewers([watcher])
+assert.equal(shapes.size,1)
+api.illuminate(d,unit,43)
+watcher.location={...atDistance(25).location};api.updateViewers([watcher])
+assert.equal(shapes.size,1)
+watcher.location={x:-1160,y:75,z:-215};api.updateViewers([watcher])
+assert([...shapes].some(t=>t.line.charCodeAt(0)===0xea00+43))
+api.illuminate(d,unit,0);unit.kind=6
+api.updateViewers([distant]);api.illuminate(d,unit,43)
+assert.equal(shapes.size,1)
+api.illuminate(d,unit,0);unit.kind=1
+const rtx={dimension:d,graphicsMode:'RayTraced',location:{x:unit.x,y:unit.y+9,z:unit.z-3}}
+api.updateViewers([rtx]);api.illuminate(d,unit,71)
+assert.equal(shapes.size,0,'Overhead RTX view must not paint across the hood')
+for(const mode of ['Simple','Fancy']){
+ rtx.graphicsMode=mode
+ api.updateViewers([rtx])
+ assert.equal(shapes.size,2,mode+' retains overhead overlays')
+}
+rtx.graphicsMode='RayTraced';api.updateViewers([rtx])
+assert.equal(shapes.size,0)
+rtx.location={...watcher.location}
+api.updateViewers([rtx]);assert.equal(shapes.size,2)
+let probes=0
+d.getBlockFromRay=()=>{probes++;return {block:{x:unit.x,y:unit.y,z:unit.z-1,typeId:'lds:round'}}}
+const panel={face:0,depth:.557,range:Infinity,parts:[{},{}]}
+api.setAudience(d,unit,panel)
+assert.deepEqual(panel.parts[0].visibleTo,[]);assert.equal(probes,1)
+d.getBlockFromRay=()=>undefined
+api.setAudience(d,unit,panel)
+assert.deepEqual(panel.parts[1].visibleTo,[rtx])
+delete d.getBlockFromRay
+api.illuminate(d,unit,0)
+console.log('RTX overhead suppression, front recovery and sign centre occlusion OK')
+console.log('Per-player digit range, hysteresis, re-entry and separate timer OK')
 console.log('Retained LED overlays, color, blink, timer, daytime and cleanup OK')
 api.updateViewers([watcher])
 const tower={d,p:{x:-1160,y:76,z:-209},lastPhase:0,mode:2}
 api.renderSolar(tower,0,new Uint16Array(8))
-assert.equal(shapes.size,6)
+assert.equal(shapes.size,3)
 const cardinal=[watcher,{dimension:d,location:{x:-1166,y:75,z:-208.5}},rear,{dimension:d,location:{x:-1153,y:75,z:-208.5}}]
 const centred=cardinal.map(v=>({...v,location:{...v.location,x:v===watcher||v===rear?-1159.5:v.location.x}}))
 blocks.set(-1160,{typeId:'lds:solar'})

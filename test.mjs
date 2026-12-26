@@ -164,3 +164,20 @@ for(const k of ['box','large_box']){
  for(const cube of geo.bones[0].cubes)for(const f of Object.values(cube.uv))assert(f.uv.every((v,i)=>v>=0&&v+f.uv_size[i]<=256))
 }
 console.log('Cabinet texture coordinates verified; solar second in the same collapsible group')
+
+// Count model quads across all states, excluding inventory badges.
+const budgets={round:245,left:245,through:245,right:245,uturn:245,bike:245,bike_left:245,solar:933,tram:254,ped:171,timer:157,screen:123,box:64,large_box:94,ped_button:32,pole:6,arm_x:18}
+let quads=0
+for(const [k,limit] of Object.entries(budgets)){
+ const model=JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry'][0]
+ let count=0
+ for(const b of model.bones)for(const c of b.cubes){
+  const faces=Object.keys(c.uv)
+  assert(faces.length>0&&faces.length<=6,k)
+  if(/^[tu][a-g][345]$/.test(b.name))assert.deepEqual(faces,['north'])
+  count+=faces.length
+ }
+ assert(count<=limit,k+' exceeds face budget: '+count)
+ quads+=count
+}
+console.log('World geometry quads across all states:',quads)
