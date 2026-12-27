@@ -153,7 +153,7 @@ await click(-1107)
 assert.deepEqual(fields.slice(1,7).map(f=>f.v),['请按信号通行','','停止进入','待行区','左转进入','待行区'])
 fields[1].v='请按信号通行';fields[2].v='1111';action('保存')
 const [top,bottom]=screenShapes()
-assert(screenShapes().every(s=>s.depthTest&&!s.textBackfaceVisible&&!s.backfaceVisible))
+assert(screenShapes().every(s=>s.depthTest&&s.textBackfaceVisible===(s.rotation.y===180||s.rotation.y===-90)&&!s.backfaceVisible))
 assert.equal(screenShapes().length,2)
 assert.equal(top.line,'§c请按信号通行');assert.equal(bottom.line,'§c1111')
 assert.equal(top.p.x,bottom.p.x);assert.equal(top.p.z,bottom.p.z)
@@ -211,7 +211,7 @@ for(const [players,expected] of [[[watcher,rear],[watcher]],[[rear],[]],[[rear,w
   assert.deepEqual(shape.visibleTo,expected)
  }
 }
-assert([...shapes].every(s=>s.depthTest&&!s.textBackfaceVisible&&!s.backfaceVisible))
+assert([...shapes].every(s=>s.depthTest&&s.textBackfaceVisible===(s.rotation.y===180||s.rotation.y===-90)&&!s.backfaceVisible))
 assert([...shapes].some(s=>s.line.charCodeAt(0)===0xea00+70))
 api.illuminate(d,unit,0);assert.equal(shapes.size,0)
 unit.kind=6;api.illuminate(d,unit,327)
@@ -294,11 +294,11 @@ for(const yaw of [0,90,180,-90]){
  assert(stack.every(v=>Math.abs(projected(v)-33)<1))
 }
 api.updateViewers([]);assert.equal(shapes.size,0)
-for(const [face,name] of ['north','west','south','east'].entries()){
+for(const graphicsMode of ['RayTraced','Simple'])for(const [face,name] of ['north','west','south','east'].entries()){
  const [x,z]=[[0,-1],[-1,0],[0,1],[1,0]][face]
  const e={x:-1580,y:72,z:-240,face,kind:9}
- const front={dimension:d,location:{x:e.x+.5+x*7,y:72,z:e.z+.5+z*7}}
- const back={dimension:d,location:{x:e.x+.5-x*7,y:72,z:e.z+.5-z*7}}
+ const front={graphicsMode,dimension:d,location:{x:e.x+.5+x*7,y:72,z:e.z+.5+z*7}}
+ const back={graphicsMode,dimension:d,location:{x:e.x+.5-x*7,y:72,z:e.z+.5-z*7}}
  api.updateViewers([front,back])
  const b={permutation:perm({'minecraft:cardinal_direction':name})}
  api.drawText(d,b,e,3)
@@ -307,7 +307,7 @@ for(const [face,name] of ['north','west','south','east'].entries()){
   for(const t of shapes){
    assert.deepEqual(t.visibleTo,[front])
    assert(t.depthTest)
-   assert.equal(t.textBackfaceVisible,false)
+   assert.equal(t.textBackfaceVisible,name==="south"||name==="east")
    assert.equal(t.backfaceVisible,false)
    const yaw=t.rotation.y*Math.PI/180
    assert(Math.abs(-Math.sin(yaw)-x)<1e-8&&Math.abs(-Math.cos(yaw)-z)<1e-8)

@@ -412,15 +412,20 @@ function columnRows(plan,i){
 }
 // DebugText faces north at zero yaw. Order matches directions, not player yaw.
 const textYaw=[0,90,180,-90]
+function orientText(text,face){
+ text.useRotation=true
+ text.rotation={x:0,y:textYaw[face],z:0}
+ text.depthTest=true
+ // South and east can lose the glyph pass to client culling.
+ // audience() still excludes rear viewers, independently of rasterization.
+ if("textBackfaceVisible" in text)text.textBackfaceVisible=face===2||face===3
+ if("backfaceVisible" in text)text.backfaceVisible=false
+ text.backgroundColorOverride={red:0,green:0,blue:0,alpha:0}
+}
 function addSignRow(d,e,face,x,z,depth,y,scale,line,icon=false){
    const shift=(icon?-.025:.012)*scale
    const text=new DebugText({dimension:d,x:e.x+.5-x*depth+z*shift,y,z:e.z+.5-z*depth-x*shift},line)
-   text.useRotation=true
-   text.rotation={x:0,y:textYaw[face],z:0}
-   text.depthTest=true
-   if("textBackfaceVisible" in text)text.textBackfaceVisible=false
-   if("backfaceVisible" in text)text.backfaceVisible=false
-   text.backgroundColorOverride={red:0,green:0,blue:0,alpha:0}
+   orientText(text,face)
    text.scale=scale
    e.text.push(text)
    text.defaultVisibleToAll=false
@@ -823,12 +828,7 @@ function glyph(host,e,slot,face,h,code,width,solar=false){
  const loc={dimension:d,x:e.x+.5-depth*x-z*.025*scale,
   y:e.y+.5+h+.107*scale,z:e.z+.5-depth*z+x*.025*scale}
  const stamp6=profileUntil>=0?Date.now():0;const text=new DebugText(loc,String.fromCharCode(code));if(stamp6)cost.text+=Date.now()-stamp6
- text.useRotation=true
- text.rotation={x:0,y:textYaw[face],z:0}
- text.depthTest=true
- if("textBackfaceVisible" in text)text.textBackfaceVisible=false
- if("backfaceVisible" in text)text.backfaceVisible=false
- text.backgroundColorOverride={red:0,green:0,blue:0,alpha:0}
+ orientText(text,face)
  text.scale=scale
  const part={text,face,h,scale,code}
  text.defaultVisibleToAll=false
