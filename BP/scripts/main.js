@@ -769,9 +769,21 @@ function makeHost(d,e,solar){
 }
 // Test against the actual emitting plane, not the block centre. The pole
 // mount is behind the anchor, while each solar lens projects outwards.
-function setAudience(d,e,view){
+function setAudience(d,e,view,restoring=false){
  const list=audience(d,e,view.face,view.depth,view.range,view.audience)
  if(list===view.audience)return
+ if(e.guide){
+  // Keep hidden until the scheduler has resolved the current source values.
+  if(list.length&&e.pausedAt!==undefined&&!restoring){guideQueue.add(e);return}
+  if(!list.length&&e.pausedAt===undefined){
+   e.pausedAt=system.currentTick
+   unwatchGuide(e)
+  }
+  if(e.animations){
+   if(list.length)zoneBoards.add(e)
+   else zoneBoards.delete(e)
+  }
+ }
  for(const text of view.parts)showRow(text,list)
  view.audience=list
  if(e.playback)resumeCaption(e)
@@ -804,6 +816,9 @@ function audience(d,e,face,depth,range,prev,small,current){
   const dx=v.p.x-e.x-.5,dz=v.p.z-e.z-.5
   const front=dx*x+dz*z+depth
   if(front<=.025)continue
+  // Reject only panels wholly behind the horizontal view. Keep a margin
+  // for camera offset, very close players and small changes in yaw.
+  if(e.vm&&v.look&&dx*v.look.x+dz*v.look.z>2+e.w*.5*Math.abs(z*v.look.x-x*v.look.z))continue
   // Keep the physical model at oblique angles where RTX draws overlays over the visor.
   const panel=range===Infinity,side=Math.abs(dx*z-dz*x)
   if(v.rtx){
@@ -835,19 +850,31 @@ function audience(d,e,face,depth,range,prev,small,current){
 }
 function refreshFaces(players,force=false){
  let regroup=players.length!==viewers.length
- let changed=force||audienceDirty||regroup
+ let turned=false,changed=force||audienceDirty||regroup
  audienceDirty=false
  for(let i=0;i<players.length;i++){
   const player=players[i],p=player.location,d=player.dimension.id,v=viewers[i]
   let eye=p,rtx=false
   try{rtx=player.graphicsMode==='RayTraced';if(rtx)eye=player.getHeadLocation?.()??p}catch{}
+  let look=v?.look
+  if(vmCells.size){
+   let next
+   try{next=player.getViewDirection?.()}catch{}
+   if(Boolean(next)!==Boolean(look)||next&&(Math.abs(next.x-look.x)>.035||Math.abs(next.z-look.z)>.035)){
+    look=next;turned=true
+    if(v)v.look=look
+   }
+  }
   if(v&&v.player===player&&v.d===d&&v.p.x===p.x&&v.p.z===p.z&&v.p.y===p.y&&v.eye.y===eye.y&&v.rtx===rtx)continue
   if(!v||v.d!==d||(v.p.x>>4)!==(p.x>>4)||(v.p.z>>4)!==(p.z>>4))regroup=true
   if(v){if(v.player!==player)v.only=undefined;v.player=player;v.p=p;v.d=d;v.eye=eye;v.rtx=rtx}
-  else viewers[i]={player,p,d,eye,rtx}
+  else viewers[i]={player,p,d,eye,rtx,look}
   changed=true
  }
- if(!changed)return
+ if(!changed){
+  if(turned)refreshPanels(true)
+  return
+ }
  viewRevision++
  if(regroup)tileRevision++
  if(players.length<viewers.length)tiles.fill(undefined)
@@ -860,8 +887,16 @@ function refreshFaces(players,force=false){
    }else if(syncFace(host.d,e,host,host.face,false))drawLED(host,e,host.value)
   }catch(err){ledError(e,err)}
  }
+ refreshPanels(false)
+}
+function refreshPanels(turnOnly){
  for(const [e,d] of screens){
-  try{setAudience(d,e,e.panelView)}catch{clearText(e);e.last=-1}
+  if(turnOnly&&!e.vm)continue
+  try{
+   setAudience(d,e,e.panelView)
+   if(!turnOnly&&e.vm&&!e.panelView.audience.length&&vmLive.has(e)&&
+     !viewers.some(v=>v.d===d.id&&dist(e,v.p)<=16384))vmSleep(e)
+  }catch{if(e.vm)vmSleep(e);else{clearText(e);e.last=-1}}
  }
 }
 function updateViewers(players){
@@ -2255,6 +2290,7 @@ function syncSignals(c){
  if(!linked)return
  for(const e of linked){
   if(e.guide){
+   if(e.pausedAt!==undefined)continue
    const s=e.guide.items[e.slot]
    if(s.type===5||s.type===6||s.type===9&&s.parts.some(p=>p.source===1))guideQueue.add(e)
    continue
@@ -2894,26 +2930,44 @@ world.afterEvents.weatherChange?.subscribe(ev=>{
  world.setDynamicProperty(key,ev.newWeather)
  for(const e of weatherBoards)if(weatherKey(e.d.id)===key)guideQueue.add(e)
 })
-function unsubscribeGuide(e){
+function unwatchGuide(e){
  clockBoards.delete(e);weatherBoards.delete(e);guideQueue.delete(e)
  for(const id of e.roadIds??[]){
   const set=roadBoards.get(id)
   set?.delete(e)
   if(!set?.size)roadBoards.delete(id)
  }
- e.roadIds=e.guide=e.guideKey=e.guideSlot=undefined
+}
+function unsubscribeGuide(e){
+ unwatchGuide(e)
+ e.roadIds=e.guide=e.guideKey=e.guideSlot=e.pausedAt=undefined
 }
 function subscribeGuide(e,g){
  e.guide=g
  e.roadIds=new Set(g.items.flatMap(s=>s.roads??[]))
+ e.slot=g.auto?g.items.findIndex(s=>s.on):g.current
+ e.until=system.currentTick+20*g.items[e.slot].seconds
+ watchGuide(e,g)
+}
+function watchGuide(e,g){
  for(const id of e.roadIds){
   if(!roadBoards.has(id))roadBoards.set(id,new Set())
   roadBoards.get(id).add(e)
  }
  if(g.items.some(s=>s.type===8)||g.weather)weatherBoards.add(e)
- if(g.auto||g.event||g.items.some(s=>[7,8].includes(s.type)))clockBoards.add(e)
- e.slot=g.auto?g.items.findIndex(s=>s.on):g.current
- e.until=system.currentTick+20*g.items[e.slot].seconds
+ if(g.auto||g.event||g.items[e.slot].type===7)clockBoards.add(e)
+}
+function resumeGuide(e){
+ if(e.pausedAt===undefined){updateGuide(e);return}
+ const view=e.panelView
+ if(!view||!audience(e.d,e,view.face,view.depth,view.range,view.audience).length)return
+ const delta=system.currentTick-e.pausedAt
+ e.until+=delta
+ for(const a of e.animations??[])a.next+=delta
+ e.pausedAt=undefined
+ watchGuide(e,e.guide)
+ updateGuide(e)
+ if(e.panelView===view)setAudience(e.d,e,view,true)
 }
 function boardTasks(){
  const now=system.currentTick
@@ -2929,7 +2983,7 @@ function boardTasks(){
  let budget=16
  for(const e of guideQueue){
   guideQueue.delete(e)
-  try{if(e.guide)updateGuide(e)}catch(err){vmSleep(e);console.warn('LD guide '+err)}
+  try{if(e.guide)resumeGuide(e)}catch(err){vmSleep(e);console.warn('LD guide '+err)}
   if(!--budget)return
   if(budget===4&&wakeBoards.size)break
  }
@@ -3038,7 +3092,7 @@ function renderGuide(e,s){
   else label((s.limit?'限速'+s.limit+' ':'')+s.msg)
  }else label(s.msg,0,0,1,1,s.msg.includes('红灯')?'§c':s.msg.includes('绿灯')?'§a':'§e')
  setAudience(e.d,e,e.panelView)
- if(e.animations)zoneBoards.add(e)
+ if(e.animations&&e.panelView.audience?.length)zoneBoards.add(e)
 }
 const zoneBoards=new Set()
 function advanceZones(){

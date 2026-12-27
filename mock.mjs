@@ -33,7 +33,7 @@ class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
  const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
- const api=Function('world','system','MolangVariableMap','DebugCircle','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {fullPlan,joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
+ const api=Function('world','system','MolangVariableMap','DebugCircle','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {activeBoards:vmLive,pending:guideQueue,fullPlan,joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }
 function perm(states){return {getState:k=>states[k],withState:(k,v)=>perm({...states,[k]:v})}}
@@ -968,6 +968,35 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  await edit(banner);action('智能模板与轮播')
  fields[1].v=false;fields[2].v=1;action('保存并应用')
  assert.equal(shapes.size,4)
+ // Guide subscriptions follow the last potential viewer, independently of the range scan.
+ const board=[...api.activeBoards][0]
+ const camera=(x,z)=>()=>({x,y:0,z})
+ const observer={...player,id:'observer',getViewDirection:camera(0,-1)}
+ player.getViewDirection=camera(0,1)
+ player.location={...player.location,z:banner.location.z+10}
+ observer.location=player.location
+ api.updateViewers([player,observer])
+ assert.equal(board.panelView.audience.length,1)
+ assert.equal(board.panelView.audience[0],observer)
+ observer.getViewDirection=camera(0,1)
+ api.updateViewers([player,observer])
+ assert.equal(board.panelView.audience.length,0)
+ assert.notEqual(board.pausedAt,undefined)
+ // A grazing line of sight must keep the wide panel visible.
+ player.getViewDirection=camera(1,0)
+ api.updateViewers([player,observer])
+ assert(api.pending.has(board))
+ player.getViewDirection=camera(0,1)
+ api.updateViewers([player,observer]);timers[1]()
+ assert.equal(board.panelView.audience.length,0)
+ assert(!api.pending.has(board))
+ player.getViewDirection=camera(0,-1)
+ api.updateViewers([player]);timers[1]()
+ assert.equal(board.panelView.audience.length,1)
+ assert.equal(board.pausedAt,undefined)
+ delete player.getViewDirection
+ console.log('PASS front, partial viewer exit, look-away, grazing, stale resume and re-entry')
+
  await edit(banner);action('设置道路路况')
  fields[0].v='中路';fields[1].v=3;fields[2].v='18';action('保存路况')
  assert.equal(JSON.parse(records.get('ldroad1:中路')).minutes,18)
