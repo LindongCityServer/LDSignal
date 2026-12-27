@@ -11,7 +11,7 @@ beforeEvents:{playerInteractWithBlock:event('click')},getAbsoluteTime:()=>t,getA
 getDynamicPropertyIds:()=>[...records.keys()],getDimension:()=>d,getDynamicProperty:k=>records.get(k),setDynamicProperty:(k,v)=>v===undefined?records.delete(k):records.set(k,v)}
 const system={beforeEvents:{startup:event("startup")},currentTick:0,clearRun:n=>delete timers[n],run:f=>f(),runInterval:(f,n)=>{timers[n]=f;return n}}
 const formLabels=[]
-class CustomForm {constructor(){formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options,o){v.visible=o?.visible;fields.push(v)} textField(k,v,o){v.visible=o?.visible;fields.push(v)} toggle(k,v,o){v.visible=o?.visible;fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
+class CustomForm {constructor(){formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options,o){v.title=k;v.visible=o?.visible;fields.push(v)} textField(k,v,o){v.title=k;v.visible=o?.visible;fields.push(v)} toggle(k,v,o){v.title=k;v.visible=o?.visible;fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
 class ObservableString {
  constructor(v){this.value=v}
  get v(){return this.value}
@@ -913,15 +913,15 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  near=false;events.leave({playerId:'p'});assert.equal(shapes.size,0)
  near=true;api=boot();assert.equal(shapes.size,1)
  for(const [mode,symbol] of [[1,'\ueadc'],[2,'§c×'],[4,'\ueadd'],[5,'\ueade']]){
-  await edit(end);fields[0].v=mode;action('保存整屏');assert.deepEqual(lines(),[symbol]);timers[1]();all(mode===2?1:3)
+  await edit(end);fields[0].v=mode;action('保存整屏');assert.deepEqual(lines(),mode===2?['§c\uead5','§c\uead6']:[symbol]);timers[1]();all(mode===2?1:3)
   if(mode!==2)assert(Math.abs([...shapes][0].scale*246/(2.1*135)*28/32/2-.805)<.0001)
  }
  await edit(end);fields[0].v=3;assert(fields[3].visible.v&&!fields[1].visible.v&&!fields[15].visible.v);fields[3].v='120';action('保存整屏')
- assert.deepEqual(lines(),[undefined,'§f120']);timers[1]();all(1)
+ assert.deepEqual(lines(),['\ueab0','§0\uead3','§f120']);timers[1]();all(1)
  player.location={x:500,y:4,z:8};timers[60]();assert.equal(shapes.size,0);assert(!timers[1])
- player.location={x:0,y:4,z:8};timers[60]();assert.equal(shapes.size,2)
+ player.location={x:0,y:4,z:8};timers[60]();assert.equal(shapes.size,3)
  await edit(end);fields[0].v=6;fields[1].v=msg;action('保存整屏')
- assert.equal(shapes.size,3);assert.equal(lines()[2],'§f120')
+ assert.equal(shapes.size,4);assert.equal(lines()[3],'§f120')
  assert([...shapes][1].p.x<[...shapes][0].p.x)
  await edit(end);action('清空整屏');assert.equal(records.size+shapes.size,0);all(0)
  for(let z=100;z<132;z++)for(let y=1;y<=6;y++)add(0,y,z,'east')
@@ -973,9 +973,30 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  console.log('PASS rich DDUI, preview, unsafe input, reopen and disable')
 
  await edit(banner);action('智能模板与轮播')
+ action('添加模板')
+ const fieldBy=k=>fields.find(v=>v.title.startsWith(k))
+ fields[2].v=9
+ for(let j=1;j<=3;j++){
+  const k='区域 '+j+' · '
+  fieldBy(k+'来源').v=j===3?1:0
+  fieldBy(k+(j===3?'信号前缀':'文字')).v=j===3?'123312':'321'
+ }
+ assert(!fieldBy('区域 3 · 文字').visible.v&&fieldBy('区域 3 · 信号前缀').visible.v)
+ fieldBy('区域 3 · 信号方向').v=6
+ action('确定并回到列表');action('保存并应用')
+ assert(lines().some(l=>l.includes('123312 信号不可用')))
+ await edit(banner);action('智能模板与轮播');action('1　')
+ assert.equal(fieldBy('区域 3 · 信号方向').v,6)
+ assert.equal(fieldBy('区域 3 · 信号前缀').v,'123312')
+ fields[2].v=2
+ assert(!fieldBy('道路 1').visible.v)
+ action('确定并回到列表');action('保存并应用')
+ assert(lines().some(l=>l.includes('左转 无信号')))
+ console.log('PASS zone 3 prefix, hidden controls, reopen, no controller, direction map')
+ await edit(banner);action('智能模板与轮播')
  fields[1].v=true
  for(let j=0;j<10;j++){
-  action('添加模板')
+  action(j?'添加模板':'1　')
   fields[2].v=j===1?7:0
   fields[1].v=String(2+j)
   action('确定并回到列表')
@@ -1207,6 +1228,14 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  blocks.set(3,road)
  d.getBlock=p=>p.y===0&&p.z===0?blocks.get(p.x):undefined
  await click(3);fields[1].v='临东大道欢迎您';fields[15].v=1;action('保存整屏')
+ await click(0);action('绑定情报板');await click(3);action('取消')
+ await click(0);action('绑定情报板');await click(3);action('确认联动')
+ await click(3);action('更换控制箱');action('返回');action('解除控制箱联动')
+ await click(3);action('连接控制箱')
+ const boxName=Object.keys(buttons).find(k=>k!=='返回')
+ assert(boxName);action(boxName)
+ await click(3);assert(buttons['更换控制箱']);action('解除控制箱联动')
+ console.log('PASS both board link shortcuts, cancel and unlink')
  await tools(0);action('情报板联动');action('保存并点选');await click(3);action('确认联动')
  const readSign=()=>screenShapes().map(t=>t.line).join('')
  assert(readSign().startsWith('§c临东'))

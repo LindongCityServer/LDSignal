@@ -403,8 +403,8 @@ export function marqueePlan(pages,mode,speed,hold,loop,w,h,full,glyphs){
 
 // VMS 1.8. No location or player data in the road feed.
 export const roadLevels=['暂无数据','畅通','缓行','拥堵','严重拥堵','封闭']
-export const boardTypes=['车道控制','路况列表','路网示意','目的地时间','绕行推荐','信号倒计时','绿波建议','公交专用道','天气限速','自定义分区','固定或滚动文字','逐行翻页','限速＋提示','事件提示']
-export const laneMarks=['↓ 通行','× 关闭','↙ 向左','↘ 向右','↓ 谨慎','BUS 公交','空白']
+export const boardTypes=['车道控制','路况列表','方向信号图','目的地时间','绕行推荐','信号倒计时','绿波建议','公交专用道','天气限速','自定义分区','固定或滚动文字','逐行翻页','限速＋提示','事件提示']
+export const laneMarks=['↓ 通行','× 关闭','↙ 向左','↘ 向右','↓ 谨慎','BUS 公交','空白','禁止通行']
 export const incidents=['正常','交通管制','道路封闭','前方事故','前方施工','大型活动','行人过街','夜间提示']
 export function cleanLabel(s,max=24){
  if(typeof s!=='string'||s.length>max||/[§\x00-\x1f]/.test(s))throw Error('文字请控制在 '+max+' 字内，不含格式符。')

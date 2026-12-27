@@ -1,4 +1,4 @@
-import {DebugLine,DebugCircle,DebugText,debugDrawer} from '@minecraft/debug-utilities'
+import {DebugText,debugDrawer} from '@minecraft/debug-utilities'
 import {world,system} from '@minecraft/server'
 import {CustomForm,ObservableString,ObservableBoolean,ObservableNumber} from '@minecraft/server-ui'
 import {styledRows,roadLevels,boardTypes,laneMarks,incidents,cleanLabel,roadData,timeRanges,timeOn,routeAdvice,signalLabel,marqueePlan,driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
@@ -390,8 +390,10 @@ function checkScreens(){
     const b=d.getBlock(pos)
     if(!b)vmSleep(e)
     else if(!vmMatch(b,e.face))vmRemove(e,pos)
-    else if(!vmJobs.has(e)&&e.target!==undefined&&b.permutation.getState('lds:glow')!==e.target)
-     b.setPermutation(b.permutation.withState('lds:glow',e.target))
+    else if(!vmJobs.has(e)&&e.target!==undefined){
+     const value=tileGlow(e,pos,e.target)
+     if(b.permutation.getState('lds:glow')!==value)b.setPermutation(b.permutation.withState('lds:glow',value))
+    }
    }catch{vmSleep(e)}
    continue
   }
@@ -454,9 +456,8 @@ function showRow(text,list){
  if(!row)return
  clearCopies(text)
  for(let i=1;i<list.length;i++){
-  const copy=row.end?new DebugLine(row.loc,row.end):row.ring?speedRing(row.loc,row.face):new DebugText(row.loc,row.line)
-  if(row.end)copy.color=text.color
-  else if(!row.ring)orientText(copy,row.face)
+  const copy=new DebugText(row.loc,row.line)
+  orientText(copy,row.face)
   copy.scale=text.scale
   copy.defaultVisibleToAll=false
   copy.visibleTo=[list[i]]
@@ -464,23 +465,44 @@ function showRow(text,list){
   row.copies.push(copy)
  }
 }
-function speedRing(loc,face){
- const ring=new DebugCircle(loc)
- ring.rotation={x:90,y:textYaw[face],z:0}
- ring.color={red:1,green:0,blue:0,alpha:1}
- return ring
+// Existing EA atlas. All overlapping marks use the same face transform.
+function boardGlyph(e,line,offset,dy,size,layer=0){
+ const [x,z]=normals[e.face]
+ addSignRow(e.d,e,e.face,x,z,.35+layer*.009,e.y+.5+dy+.107*size,size,line,true,offset)
 }
-function addLimit(e,limit,offset){
- const [x,z]=normals[e.face],diameter=.88*Math.min(e.w,e.h)
- const loc={dimension:e.d,x:e.x+.5-x*.334+z*offset,y:e.y+.5,z:e.z+.5-z*.334-x*offset}
- const ring=speedRing(loc,e.face)
- ring.scale=diameter/2
- ring.defaultVisibleToAll=false
- rowsByShape.set(ring,{ring:true,loc,face:e.face,copies:[]})
- e.text.push(ring)
- debugDrawer.addShape(ring,e.d)
- const size=diameter*(limit.length===3?1.45:1.95)
- addSignRow(e.d,e,e.face,x,z,.334,loc.y+.096*size,size,'§f'+limit,false,offset)
+function addLimit(e,limit,offset,span=Math.min(e.w,e.h)){
+ const diameter=.84*span
+ boardGlyph(e,'\ueab0',offset,0,diameter*ledScale)
+ boardGlyph(e,(limit?'§0':'§f')+'\uead3',offset,0,diameter*.76*ledScale*32/12,1)
+ if(limit){
+  const [x,z]=normals[e.face],size=diameter*(limit.length===3?1.26:1.7)
+  addSignRow(e.d,e,e.face,x,z,.37,e.y+.5+.096*size,size,'§f'+limit,false,offset)
+ }
+}
+function laneIcon(e,a,offset,span){
+ const size=.92*ledScale*span
+ if(a===1){
+  boardGlyph(e,'§c\uead5',offset,0,size*1.24)
+  boardGlyph(e,'§c\uead6',offset,0,size*1.24,1)
+ }else if(a===7)addLimit(e,null,offset,span)
+ else if(a===4||a===5){
+  const [x,z]=normals[e.face],scale=span*(a===4?3.25:1.36)
+  addSignRow(e.d,e,e.face,x,z,.35,e.y+.5+.096*scale,scale,a===4?'§e§l↓':'§f§lBUS',false,offset)
+ }else if(a!==6)boardGlyph(e,['\ueadc','','\ueadd','\ueade'][a],offset,0,size)
+}
+const laneTint=[3,1,3,3,2,4,0,1]
+function tintBands(e,vertical,pick){
+ const n=vertical?e.h:e.w
+ let band=''
+ for(let i=0;i<n;i++)band+=pick((i+.5)/n)
+ e.tint=(vertical?'v':'h')+band
+}
+function tileGlow(e,pos,value){
+ if(!value||!e.tint)return value
+ const j=e.tint[0]==='v'?e.h-1-(pos.y-e.p.y):
+  e.face===0||e.face===3?e.w-1-(pos[e.k]-e.p[e.k]):pos[e.k]-e.p[e.k]
+ const hue=Number(e.tint[j+1])
+ return hue?hue+(value>6?6:0):0
 }
 function addSignRow(d,e,face,x,z,depth,y,scale,line,icon=false,offset=0){
    const shift=offset+(icon?-.025:.012)*scale
@@ -1418,13 +1440,14 @@ function vmScan(b,editing=false,single=false){
 const vmJobs=new Set()
 function vmLight(e,lit){
  const value=lit?e.hue+(e.night?6:0):0
- if(e.target===value)return
- e.target=value
+ if(e.target===value&&e.lastTint===e.tint)return
+ e.lastTint=e.tint;e.target=value
  if(!vmJobs.has(e))e.lightIndex=0
  e.remaining=e.w*e.h
  vmJobs.add(e)
 }
 function vmPaintTile(e,pos,value){
+ value=tileGlow(e,pos,value)
  const b=e.d.getBlock(pos)
  if(!b)return false
  if(vmMatch(b,e.face)&&b.permutation.getState('lds:glow')!==value)
@@ -1516,19 +1539,19 @@ function vmRender(e,cfg){
  if(rich)cfg={...cfg,rows:rich.pages[0],pages:cfg.pages?rich.pages.slice(1):undefined}
  const pages=!style&&cfg.pages?[cfg.rows,...cfg.pages].filter(pair=>pair.some(Boolean)).map(pair=>pair.map(s=>s.replace(/\u3000/g,' '))):null
  const rows=(pages?.[0]??cfg.rows).filter(Boolean).map(s=>s.replace(/\u3000/g,' '))
- const arrow=style===1||style===4||style===5
- const symbols=['','\ueadc','×','○','\ueadd','\ueade']
  if(!style&&!rows.length)return
  const cols=Math.min(64,Math.max(2,Math.floor(2.25*e.w/e.h)))
  const cycle=pages?.length>1
  const full=!style&&cfg.full
  const banner=!style&&(mode===1||mode===2)&&(full||(pages??[rows]).every(pair=>pair.filter(Boolean).length===1))
  const plan=banner?marqueePlan(pages??[rows],mode,speed,hold,loop,e.w-reserved,e.h,full,rich?.glyphs):full?fullPlan(pages??[rows],mode,speed,hold,loop,Math.max(1,Math.min(64,Math.floor(1.13*e.w/e.h)))):cycle?playlist(pages,mode,speed,hold,loop,cols):!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
- const lines=style===3?[]:style?[symbols[style]]:plan?captionFrame(plan,0):rows
- e.hue=style?(style===2||style===3?1:3):color+1
+ const lines=style?[]:plan?captionFrame(plan,0):rows
+ e.tint=undefined
+ e.hue=style?([2,3,1,1,3,3,2,1][style]??2):color+1
  const tint=vmColors[e.hue-1]
+ if(combined)tintBands(e,false,u=>u*e.w<reserved?1:e.hue)
  const longest=plan?plan.width??cols:Math.max(1,...lines.map(s=>Array.from(s).length))
- const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/longest):arrow ? .92*ledScale*Math.min(e.w,e.h) : style?3.15*Math.min(e.w,e.h):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
+ const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/longest):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
  const [x,z]=normals[e.face],depth=.334
  e.text=[]
  e.panelView={face:e.face,depth,range:Infinity,parts:e.text}
@@ -1536,10 +1559,11 @@ function vmRender(e,cfg){
  if(plan&&(!full||plan.count>1))e.playback=Object.assign(plan,{index:0,remaining:plan.period+hold*20,color:tint,paint:rich?.paint,rows:lines})
  for(const [i,line] of lines.entries()){
   const size=scale
-  const y=e.y+.5+(arrow ? .107 : .096)*size+(style?0:(lines.length-1-2*i)*.218*e.h)
-  addSignRow(e.d,e,e.face,x,z,depth,y,size,arrow ? line : tint+((rich?rich.paint(line,tint):line)||' '),arrow,reserved/2)
+  const y=e.y+.5+.096*size+(lines.length-1-2*i)*.218*e.h
+  addSignRow(e.d,e,e.face,x,z,depth,y,size,tint+((rich?rich.paint(line,tint):line)||' '),false,reserved/2)
  }
  if(combined||style===3)addLimit(e,String(cfg.limit),combined?(reserved-e.w)/2:0)
+ else if(style)laneIcon(e,[0,0,1,0,2,3,0,7][style],0,Math.min(e.w,e.h))
  setAudience(e.d,e,e.panelView)
 }
 function vmWake(e,config,level){
@@ -1551,7 +1575,7 @@ function vmWake(e,config,level){
     const pos=vmTile(e,i),b=e.d.getBlock(pos)
     if(!b){boardRevision=-1;return false}
     if(vmMatch(b,e.face)){
-     if(e.target!==undefined&&b.permutation.getState('lds:glow')!==e.target)e.target=undefined
+     if(e.target!==undefined&&b.permutation.getState('lds:glow')!==tileGlow(e,pos,e.target))e.target=undefined
      return true
     }
     vmRemove(e,pos);return false
@@ -1569,6 +1593,7 @@ function vmWake(e,config,level){
    return
   }
   if(config.guide?.enabled){subscribeGuide(e,config.guide);updateGuide(e)}else vmRender(e,config)
+  if(!e.text&&e.noticeId){e.disabled=true;vmLive.add(e)}
   if(e.text){
    e.night=(level??fillLevel())===2
    vmLive.add(e);vmLight(e,true);ensureTimer()
@@ -1579,7 +1604,7 @@ function vmSave(r,old,cfg){
  world.setDynamicProperty(r.id,JSON.stringify(cfg))
  if(old){
   vmForget(old,r)
-  if(old.id===r.id)r.target=old.target
+  if(old.id===r.id){r.target=old.target;r.lastTint=old.lastTint}
  }
  vmIndex(r)
  vmWake(r,cfg)
@@ -1657,7 +1682,12 @@ async function vmPanel(p,b){
  refresh()
  const select=(name,v,items,visible)=>f.dropdown(name,v,items.map((label,value)=>({label,value})),visible?{visible}:{})
  if(cfg.guide?.enabled)f.label('智能模板已启用。保存普通整屏会暂停智能模板，保留列表。')
- select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道','左侧限速＋右侧滚动提示'])
+ button('智能模板与轮播',()=>nextForm(p,()=>guideMenu(p,b)))
+ button('设置道路路况',()=>nextForm(p,()=>roadMenu(p,b)))
+ if(cfg.follow)f.label('联动控制箱　'+(readTool(toolboxKey(cfg.follow.id)).name||'')+' '+cfg.follow.id)
+ button(cfg.follow?'更换控制箱':'连接控制箱',()=>nextForm(p,()=>chooseBoardBox(p,b)))
+ if(cfg.follow)button('解除控制箱联动',()=>vmSave(r,old,{...cfg,follow:undefined}))
+ select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道','左侧限速＋右侧滚动提示','禁止通行（红圈白底）'])
  const input=(name,initial,visible)=>{
   const v=new ObservableString(initial,{clientWritable:true})
   f.textField(name,v,{visible})
@@ -1712,7 +1742,7 @@ async function vmPanel(p,b){
  }
  const readStyles=textStyles(f,colored,cfg.styles,()=>style()===6?[top()]:[top(),bottom(),...(multi.getData()?pages.flat().map(get=>get()):[])],color,[top.source,bottom.source,color.source,multi,choice,...pages.flat().map(get=>get.source)])
  function saveBoard(one=false){
-  if(!Number.isInteger(style())||style()<0||style()>6||!Number.isInteger(mode())||mode()<0||mode()>6)throw Error('请重新选择显示内容和播放方式。')
+  if(!Number.isInteger(style())||style()<0||style()>7||!Number.isInteger(mode())||mode()<0||mode()>6)throw Error('请重新选择显示内容和播放方式。')
   const rows=style()===6?[hint(),'']:[top(),bottom()]
   if(style()===6&&(!hint()||one||r.w<3*r.h))throw Error('请填写提示，并选择宽度至少为高度 3 倍的整屏。')
   const extra=multi.getData()?pages.map(pair=>pair.map(get=>get())):undefined
@@ -1730,14 +1760,12 @@ async function vmPanel(p,b){
   vmSave(target,one?undefined:old,{styles,guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
   p.sendMessage('已保存 '+target.w+' × '+target.h+' 情报板。'+(signal&&!cfg.follow?'请在控制箱的情报板联动中点选此屏。':''))
  }
- button('智能模板与轮播',()=>nextForm(p,()=>guideMenu(p,b)))
- button('设置道路路况',()=>nextForm(p,()=>roadMenu(p,b)))
  button('保存整屏',()=>saveBoard())
  if(r.w*r.h>1){
   if(old)f.label('单独设置此格后，原内容保留在剩余的最大矩形。')
   button('只设置点击的这一格',()=>saveBoard(true))
  }
- if(cfg.follow)button('解除控制箱联动',()=>vmSave(r,old,{...cfg,follow:undefined}))
+
  if(old)button('清空整屏',()=>vmForget(old))
  f.button('取消',()=>f.close())
  await f.show()
@@ -2244,7 +2272,7 @@ async function devicePanel(p,b,chosen=null,draft=null){
   }
   p.sendMessage(next?'已保存 · '+labels[data.group]+' · '+modes[next.mode]:'已保存，等待连接控制箱')
  })
- if(options.length>1)button('去现场选择其他控制箱',(block,data)=>{
+ button('去现场选择其他控制箱',(block,data)=>{
   binding.set(p.id,{pick:true,pos,d,kind,data,until:system.currentTick+1200})
   p.sendMessage('60 秒内右键目标控制箱，返回设备菜单确认。右键其他灯具取消点选。')
  })
@@ -2303,7 +2331,7 @@ function syncSignals(c){
   if(e.guide){
    if(e.pausedAt!==undefined)continue
    const s=e.guide.items[e.slot]
-   if(s.type===5||s.type===6||s.type===9&&s.parts.some(p=>p.source===1))guideQueue.add(e)
+   if(s.type===2||s.type===5||s.type===6||s.type===9&&s.parts.some(p=>p.source===1))guideQueue.add(e)
    continue
   }
   const cfg=e.signalConfig
@@ -2676,17 +2704,38 @@ function noticePanel(p,c){
  })
  return f.show()
 }
+function boardRef(c){
+ if(!validBox(c)||c.solar)throw Error('控制箱已失效。')
+ const m=toolMeta(c)
+ if(!m.uid){
+  m.uid=String(Date.now())+'-'+Math.random()
+  m.notice=m.override||c.mode
+  world.setDynamicProperty(toolboxKey(c.id),JSON.stringify(m))
+ }
+ return {id:c.id,uid:m.uid}
+}
+function chooseBoardBox(p,b){
+ const {f,r,old,cfg,button}=boardForm(p,b,'连接控制箱')
+ const list=candidates(r.d,b.location).filter(c=>!c.solar)
+ if(!list.length)f.label('附近没有可用控制箱。也可以在控制箱首页选择绑定情报板。')
+ for(const c of list)button((toolMeta(c).name||cabinetName(c))+' '+coords(c.p),()=>{
+  vmSave(r,old,{rows:['',''],...cfg,follow:boardRef(c)})
+  p.sendMessage('已连接。可在智能模板中选择方向信号图。')
+ })
+ button('返回',()=>nextForm(p,()=>vmPanel(p,b)))
+ return f.show()
+}
 function linkNotice(p,b,sel){
  const {r,old}=vmScan(b,true)
- if(!old||old.id!==r.id)throw Error('请先设置情报板内容，再绑定。')
+ if(old&&old.id!==r.id)throw Error('请重新选择整屏。')
  if(sel.dimension!==b.dimension.id)throw Error('请选择同一维度的情报板。')
  const f=new CustomForm(p,'绑定情报板')
- f.label('普通运行时保留原字幕和滚动。启用通知后临时显示预设内容。'+(readTool(old.id).follow?'本次会更换联动控制箱。':''))
+ f.label('普通运行时保留原字幕和滚动。启用通知后临时显示预设内容。'+(old&&readTool(old.id).follow?'本次会更换联动控制箱。':''))
  f.button('确认联动',()=>{
   try{
    const m=readTool(toolboxKey(sel.notice.id))
    if(!p.isValid||!p.hasTag('ldsignal.edit')||m.uid!==sel.notice.uid||p.dimension.id!==r.d.id||dist(b.location,p.location)>100||vmAt(b.dimension,b.location)!==old)throw Error('设备已变更，请重新选择。')
-   const cfg=readTool(old.id)
+   const cfg=old?readTool(old.id):{rows:['','']}
    vmSave(r,old,{...cfg,follow:sel.notice})
    f.close();p.sendMessage('已联动。可在情报板菜单中解除。')
   }catch(err){p.sendMessage(String(err))}
@@ -2731,6 +2780,10 @@ async function panel(p,c,advanced=false,draft=null){
   const mode=dropdown(f,'运行方式',['自动切换红绿灯','只闪黄灯','全部红灯','关闭所有灯'],current.mode)
   const active=compile(current.pattern)
   if(!c.solar){
+   button('绑定情报板',()=>{
+    binding.set(p.id,{notice:boardRef(c),dimension:c.d.id,until:system.currentTick+1200})
+    p.sendMessage('60 秒内空手点击情报板，再确认联动。')
+   })
    const k=active.simple?.[0]
    if(active.smart)f.label(c.mode?'感应过街已暂停':!c.demand?'灯具不齐，保持全红':c.demand.step===3?'行人正在过街':c.demand.end===Infinity?'等待申请 · 机动车常绿':c.demand.step===0&&!c.demand.requested?'定时车行 · 可按键申请':'正在切换灯色')
    button(k===undefined?'简易配时 · 选择路口类型':'简易配时 · '+simpleKinds[k],()=>nextForm(p,()=>k===undefined?chooseSimple(p,c):easyForm(p,c,k)))
@@ -2970,7 +3023,7 @@ function watchGuide(e,g){
 }
 function attachSources(e,g){
  const item=g.items[e.slot]
- e.roadIds=item.roads
+ e.roadIds=item.type===2?undefined:item.roads
  for(const id of e.roadIds??[]){
   if(!roadBoards.has(id))roadBoards.set(id,new Set())
   roadBoards.get(id).add(e)
@@ -3037,7 +3090,8 @@ function guideState(e){
   const w=world.getDynamicProperty(weatherKey(e.d.id))
   if(w==='Rain'||w==='Thunder'||w===1||w===2)return {type:13,limit:g.rain,msg:w==='Thunder'||w===2?'雷暴预警　谨慎驾驶':'雨天路滑　保持车距'}
  }
- if(s.type===9)return {...s,parts:s.parts.map(p=>({...p,display:p.source===1?signalLabel(linked,s.group):p.source===2?roadLevels[getRoad(p.msg).level]:p.msg}))}
+ if(s.type===2)return {type:2,aspects:routeAspects(e,linked)}
+ if(s.type===9)return {...s,parts:s.parts.map(p=>signalPart(p,linked,s.group))}
  if(s.type===5)return {type:5,msg:signalLabel(linked,s.group)}
  if(s.type===6){
   const wave=e.wave
@@ -3052,19 +3106,35 @@ function guideState(e){
  return s
 }
 const ink=['§7','§a','§e','§c','§4','§c']
-function guideLine(e,u,v,a,b,level){
- const [x,z]=normals[e.face]
- const at=(p,q)=>({dimension:e.d,x:e.x+.5-x*.334+z*p*e.w,y:e.y+.5+q*e.h,z:e.z+.5-z*.334-x*p*e.w})
- const loc=at(u,v),end=at(a,b),shape=new DebugLine(loc,end)
- const [red,green,blue]=[[.6,.6,.6],[.15,1,.2],[1,.85,0],[1,.2,.1],[.7,0,0],[1,0,0]][level]
- shape.color={red,green,blue,alpha:1}
- rowsByShape.set(shape,{loc,end,face:e.face,copies:[]})
- shape.defaultVisibleToAll=false;e.text.push(shape);debugDrawer.addShape(shape,e.d)
+function mapStroke(e,horizontal,center,length,hue){
+ const unit=Math.min(e.h*.64,e.w*.24)
+ const n=Math.max(1,Math.ceil(length/unit)),step=length/n
+ const size=step*ledScale*32/26*1.06
+ const color=hue?vmColors[hue-1]:'§7'
+ for(let i=0;i<n;i++){
+  const u=center+(i-(n-1)/2)*step
+  boardGlyph(e,color+(horizontal?'\uead2':'\uead4'),horizontal?u:0,horizontal?-.045*e.h:u,size)
+ }
+}
+function routeAspects(e,c){
+ const base=e.face%2?4:0
+ return [1,0,2].map(i=>signAspect(c,base+i))
+}
+function signalPart(p,linked,group){
+ if(p.source===1){
+  const g=p.group??group,n=signAspect(linked,g)
+  return {...p,display:(p.msg?p.msg+' ':'')+signalLabel(linked,g),color:n?n-1:3}
+ }
+ if(p.source===2){
+  const level=getRoad(p.msg).level
+  return {...p,display:roadLevels[level],color:[3,2,1,0,0,0][level]}
+ }
+ return {...p,display:p.msg}
 }
 function renderGuide(e,s){
  const [x,z]=normals[e.face],w=e.w,h=e.h
  e.text=[];e.panelView={face:e.face,depth:.334,range:Infinity,parts:e.text}
- e.hue=2;screens.set(e,e.d)
+ e.tint=undefined;e.hue=2;screens.set(e,e.d)
  function label(str,cx=0,cy=0,width=1,height=1,color='§e',zoom=1,align=0,pad=.05){
   const chars=Math.max(1,Array.from(str).length),space=width*w*(1-2*pad)
   const scale=Math.min(3.1*h*height*zoom,3.5*space/chars)
@@ -3073,30 +3143,39 @@ function renderGuide(e,s){
  }
  if(s.type===0){
   const n=s.lanes.length
+  tintBands(e,false,u=>laneTint[s.lanes[Math.floor(u*n)]])
   s.lanes.forEach((a,i)=>{
-   if(a===6)return
-   const off=(i+.5+s.offsets[i]/100)/n-.5
-   label(['↓','×','↙','↘','↓','BUS'][a],off,0,(1-2*Math.abs(s.offsets[i])/100)/n,1,['§a','§c','§e','§e','§e','§f'][a])
+   const shift=(s.offsets?.[i]??0)/100
+   laneIcon(e,a,((i+.5+shift)/n-.5)*w,Math.min(w*(1-2*Math.abs(shift))/n,h))
   })
   if(!e.text.length)label('')
  }else if(s.type===1||s.type===3){
   const n=s.data.length
+  tintBands(e,true,u=>[4,3,2,1,1,1][s.data[Math.floor(u*n)].level])
   s.data.forEach((r,i)=>{
    const distance=r.meters?' '+(r.meters/1000).toFixed(1)+'km':''
    const eta=r.minutes&&r.level&&r.level!==5?' 约'+r.minutes+'分钟':''
    label(r.id+(s.type===3?distance:'')+' '+roadLevels[r.level]+eta,0,.5-(i+.5)/n,1,1/n,ink[r.level])
   })
  }else if(s.type===2){
-  guideLine(e,0,-.41,0,-.05,0)
-  s.data.forEach((r,i)=>{
-   const side=[-1,0,1][i]
-   guideLine(e,0,-.05,.31*side,side?-.05:.18,r.level)
-   label(r.id,.32*side,side?-.25:.32,.32,.26,ink[r.level])
+  tintBands(e,false,u=>s.aspects[Math.floor(u*3)]||0)
+  mapStroke(e,false,-.216*h,.342*h,4)
+  s.aspects.forEach((hue,i)=>{
+   const side=i-1
+   if(side)mapStroke(e,true,.16*side*w,.32*w,hue)
+   else mapStroke(e,false,.069*h,.228*h,hue)
+   const status=['无信号','红灯','黄灯','绿灯'][hue]
+   label(['左转','直行','右转'][i]+' '+status,.33*side,side?-.264:.326,.32,.25,hue?vmColors[hue-1]:'§7')
   })
  }else if(s.type===4)label(routeAdvice(s.data))
  else if(s.type===9){
   let start=-.5
   const total=s.parts.reduce((a,p)=>a+p.weight,0)
+  tintBands(e,s.vertical,u=>{
+   let edge=0
+   for(const p of s.parts)if(u<(edge+=p.weight/total))return p.color+1
+   return 0
+  })
   for(const p of s.parts){
    const fraction=p.weight/total,center=start+fraction/2
    const width=s.vertical?1:fraction,height=s.vertical?fraction:1
@@ -3115,9 +3194,12 @@ function renderGuide(e,s){
    start+=fraction
   }
  }else if(s.type===13){
-  if(s.limit&&w>=3*h){addLimit(e,String(s.limit),(1.14*h-w)/2);label(s.msg,.57*h/w,0,1-1.14*h/w)}
+  if(s.limit&&w>=3*h){tintBands(e,false,u=>u*w<1.14*h?1:2);addLimit(e,String(s.limit),(1.14*h-w)/2);label(s.msg,.57*h/w,0,1-1.14*h/w)}
   else label((s.limit?'限速'+s.limit+' ':'')+s.msg)
- }else label(s.msg,0,0,1,1,s.msg.includes('红灯')?'§c':s.msg.includes('绿灯')?'§a':'§e')
+ }else{
+  e.hue=messageHue(s.msg)
+  label(s.msg,0,0,1,1,vmColors[e.hue-1])
+ }
  setAudience(e.d,e,e.panelView)
  if(e.animations&&e.panelView.audience?.length)zoneBoards.add(e)
 }
@@ -3135,12 +3217,16 @@ function advanceZones(){
   }
  }
 }
+function messageHue(msg){
+ return msg.includes('红灯')?1:msg.includes('绿灯')?3:msg.includes('不可用')?4:2
+}
 function updateGuide(e){
  const s=guideState(e)
  const key=s===e.guide.items[e.slot]?s:JSON.stringify(s)
  if(e.guideKey===key)return
  if(e.text&&e.guideSlot===e.slot&&s.type===5&&e.guideType===5&&s.msg.length===e.guideMsg?.length){
-  writeRow(e.text[0],(s.msg.includes('红灯')?'§c':s.msg.includes('绿灯')?'§a':'§e')+s.msg)
+  e.hue=messageHue(s.msg)
+  writeRow(e.text[0],vmColors[e.hue-1]+s.msg)
  }else{
   clearText(e)
   if(s.type>=10&&s.type<=12)vmRender(e,{styles:s.styles,rows:[s.msg,s.bottom],mode:s.type===11?5:s.motion,style:s.type===12?6:0,limit:String(s.limit),color:s.color,full:s.type===11,speed:s.speed})
@@ -3247,7 +3333,7 @@ function eventMenu(p,b,g){
  return f.show()
 }
 function slotMenu(p,b,g,i){
- const {f,button,flag,number,input}=boardForm(p,b,'模板 '+(i+1))
+ const {f,button,flag,number,input,r,cfg}=boardForm(p,b,'模板 '+(i+1))
  const s=g.items[i]??{type:0,on:true,seconds:6}
  const on=flag('参加轮播',s.on),seconds=number('停留秒数',s.seconds,2,120)
  const type=new ObservableNumber(s.type,{clientWritable:true})
@@ -3257,13 +3343,27 @@ function slotMenu(p,b,g,i){
   type.subscribe(()=>v.setData(ids.includes(type.getData())))
   return v
  }
- const lanes=show(0),roads=show(1,2,3,4),custom=show(9)
+ const lanes=show(0),roads=show(1,3,4),custom=show(9)
  const count=dropdown(f,'车道数',Array.from({length:8},(_,j)=>String(j+1)),(s.lanes?.length??4)-1,lanes)
- const marks=Array.from({length:8},(_,j)=>dropdown(f,'车道 '+(j+1),laneMarks,s.lanes?.[j]??0,lanes))
+ function visible(parent,src,test){
+  const v=new ObservableBoolean(false)
+  const refresh=()=>v.setData(parent.getData()&&test(src.getData()))
+  parent.subscribe(refresh);src.subscribe(refresh);refresh()
+  return v
+ }
+ const marks=Array.from({length:8},(_,j)=>dropdown(f,'车道 '+(j+1),laneMarks,s.lanes?.[j]??0,visible(lanes,count.source,n=>j<=n)))
  const offsets=input('各车道偏移百分比（逗号分隔，-40 至 40）',s.offsets?.join(',')??'',lanes)
- const names=Array.from({length:3},(_,j)=>input('道路 '+(j+1)+'（与手动路况同名）',s.roads?.[j]??'',roads))
- f.label('路网按左、直、右排列。绕行请填写同一目的地的备选道路。',{visible:roads})
- const group=dropdown(f,'控制箱方向（先配置情报板联动）',labels,s.group??0,show(5,9))
+ const registered=world.getDynamicPropertyIds().filter(k=>k.startsWith('ldroad1:')).map(k=>k.slice(8)).sort()
+ function pickRoad(label,old,vis){
+  const choices=['',...registered]
+  if(old&&!choices.includes(old))choices.push(old)
+  const read=dropdown(f,label,['未选择',...choices.slice(1)],choices.indexOf(old),vis)
+  return ()=>choices[read()]
+ }
+ const names=Array.from({length:3},(_,j)=>pickRoad('道路 '+(j+1),s.type===2?'':s.roads?.[j],roads))
+ f.label('绕行请填写同一目的地的备选道路。',{visible:roads})
+ f.label('按屏幕朝向读取左转、直行、右转灯色。请先连接控制箱。',{visible:show(2)})
+ const group=dropdown(f,'控制箱方向',labels,s.group??0,show(5))
  f.label('跟随已应用绿波偏移的控制箱。感应信号不预测秒数。',{visible:show(5,6)})
  const times=input('公交时段（空白全天）',s.times??'07:00-09:00,17:00-19:00',show(7))
  const limit=number('常规限速',s.limit??60,1,199,show(8,12,13))
@@ -3274,15 +3374,38 @@ function slotMenu(p,b,g,i){
  const vertical=flag('上下分区，关闭时左右分区',s.vertical,custom)
  const zones=Array.from({length:3},(_,j)=>{
   const part=s.parts?.[j]??{},name='区域 '+(j+1)+' · '
-  const source=dropdown(f,name+'来源',['文字','信号','路况'],part.source??0,custom)
-  const text=input(name+'文字或路名（空白跳过）',part.msg??'',custom)
-  const weight=number(name+'比例权重',part.weight??1,1,100,custom)
-  const tint=dropdown(f,name+'颜色',['红','黄','绿','白','青','橙'],part.color??1,custom)
-  const align=dropdown(f,name+'对齐',['左','中','右'],part.align??1,custom)
-  const zoom=number(name+'字号百分比',part.zoom??100,30,100,custom)
-  const pad=number(name+'边距百分比',part.pad??5,0,30,custom)
-  const play=dropdown(f,name+'播放',['固定','左滚','右滚','翻页'],part.play??0,custom)
-  return ()=>({source:source(),msg:cleanLabel(text(),source()===2?16:64),weight:weight(),color:tint(),align:align(),zoom:zoom(),pad:pad(),play:play()})
+  const source=dropdown(f,name+'来源',['文字','信号','路况','关闭'],part.source??(j?3:0),custom)
+  const when=k=>visible(custom,source.source,n=>k===n)
+  const plain=when(0),sig=when(1)
+  const text=input(name+'文字',part.source? '':part.msg??'',plain)
+  const prefix=input(name+'信号前缀（可留空）',part.source===1?part.msg??'':'',sig)
+  source.source.subscribe(()=>{
+   if(source.source.getData()===1&&!prefix()&&text())prefix.source.setData(text())
+  })
+  const direction=dropdown(f,name+'信号方向',labels,part.group??s.group??(r.face%2)*4,sig)
+  const preview=new ObservableString('')
+  const draw=()=>{
+   const id=cfg.follow?.id,c=id&&readTool(toolboxKey(id)).uid===cfg.follow.uid?boxes.get(id):undefined
+   preview.setData('预览　'+prefix()+' '+(c&&live.has(c)?signalLabel(c,direction()):'控制箱未连接或未加载'))
+  }
+  prefix.source.subscribe(draw);direction.source.subscribe(draw);draw()
+  f.label(preview,{visible:sig})
+  const road=pickRoad(name+'已登记道路',part.source===2?part.msg:'',when(2))
+  const tint=dropdown(f,name+'颜色',['红','黄','绿','白','青','橙'],part.color??1,plain)
+  const play=dropdown(f,name+'播放',['固定','左滚','右滚','翻页'],part.play??0,plain)
+  const active=visible(custom,source.source,n=>n!==3)
+  const expand=flag(name+'调整排版',false,active),layout=visible(active,expand,Boolean)
+  const weight=number(name+'比例权重',part.weight??1,1,100,layout)
+  const align=dropdown(f,name+'对齐',['左','中','右'],part.align??1,layout)
+  const zoom=number(name+'字号百分比',part.zoom??100,30,100,layout)
+  const pad=number(name+'边距百分比',part.pad??5,0,30,layout)
+  return ()=>{
+   const k=source()
+   if(k===3)return null
+   const msg=cleanLabel(k===1?prefix():k===2?road():text(),k===2?16:64)
+   if(k===2&&!msg)throw Error(name+'请选择已登记道路。')
+   return {source:k,msg,group:k===1?direction():undefined,weight:weight(),color:tint(),align:align(),zoom:zoom(),pad:pad(),play:k?0:play()}
+  }
  })
  const readStyles=textStyles(f,show(10,11,12),s.styles,()=>type.getData()===11?[msg(),bottom()]:[msg()],color,[type,msg.source,bottom.source,color.source])
  const back=()=>nextForm(p,()=>guideMenu(p,b,g))
@@ -3295,15 +3418,15 @@ function slotMenu(p,b,g,i){
    if(arr.some(n=>!Number.isInteger(n)||Math.abs(n)>40))throw Error('偏移请填 -40 至 40。')
    v.offsets=v.lanes.map((_,k)=>arr[k]??0)
   }
-  if(t>=1&&t<=4){
+  if(t>=1&&t<=4&&t!==2){
    v.roads=names.map(get=>cleanLabel(get(),16)).filter(Boolean)
-   if(!v.roads.length)throw Error('请填写至少一条道路。')
+   if(!v.roads.length)throw Error('请至少选择一条道路。')
   }
-  if(t===5||t===9)v.group=group()
+  if(t===5)v.group=group()
   if(t===7){v.times=times();v.ranges=timeRanges(v.times)}
   if(t===9){
    v.vertical=vertical.getData()
-   v.parts=zones.map(get=>get()).filter(z=>z.msg||z.source===1)
+   v.parts=zones.map(get=>get()).filter(z=>z&&(z.msg||z.source===1))
    if(!v.parts.length)throw Error('请填写分区。')
    v.roads=v.parts.filter(z=>z.source===2).map(z=>z.msg)
   }
