@@ -26,7 +26,7 @@ class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
  const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
- const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
+ const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }
 function perm(states){return {getState:k=>states[k],withState:(k,v)=>perm({...states,[k]:v})}}
@@ -383,6 +383,41 @@ console.log('Single arm item, six placement faces and two axes OK')
 
 near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
 near=true;system.currentTick=0;player.location={x:0,y:0,z:0};api=boot()
+for(const [id,max] of [['lds:box',64],['lds:large_box',128]]){
+ place(0,id)
+ for(let i=1;i<=max+1;i++)place(i%2?(i+1)/2:-i/2,'lds:round')
+ assert.equal(box().list.length,max)
+ assert(!api.ownerAt(d,{x:max/2+1,y:0,z:0}))
+ api=boot()
+ assert.equal(box().list.length,max)
+ for(let x=-max/2;x<=max/2;x++)if(x)assert.equal(api.ownerAt(d,{x,y:0,z:0}),box())
+ await click(1);action('保存');assert.equal(box().list.length,max)
+ near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
+ near=true;api=boot()
+}
+console.log('Cabinets: 64/128, overflow rejected, reload and editing at capacity passed')
+for(const [i,face] of ['north','west','south','east'].entries()){
+ const dir='minecraft:cardinal_direction',pos={x:0,y:0,z:0}
+ const arm={location:pos,typeId:'lds:led_arm',permutation:perm({[dir]:face,'lds:join':0}),setPermutation(a){this.permutation=a}}
+ const pole={typeId:'lds:led_pole',permutation:perm({[dir]:face})}
+ for(const side of [-1,1]){
+  const q={x:i%2?0:side,z:i%2?side:0,y:0}
+  const dim={getBlock:p=>p.x===q.x&&p.z===q.z?pole:p.x===0&&p.z===0?arm:undefined}
+  const click={player,block:pole,itemStack:{typeId:arm.typeId}}
+  events.click(click);assert(!click.cancel)
+  api.joinArms(dim,pos,arm)
+  assert.equal(arm.permutation.getState('lds:join'),side===[1,-1,-1,1][i]?1:2)
+  dim.getBlock=p=>p.x===0&&p.z===0?arm:undefined
+  api.joinArms(dim,q)
+  assert.equal(arm.permutation.getState('lds:join'),0)
+ }
+}
+for(let mode=0;mode<=6;mode++){
+ const p=api.playlist(Array.from('甲乙丙丁戊',s=>[s+'滚动字幕','']),mode,1,1,true,3)
+ const lines=Array.from({length:p.count},(_,i)=>lib.captionFrame(p,i)).flat().join('')
+ for(const c of '甲乙丙丁戊')assert(lines.includes(c))
+}
+console.log('LED arm four axes, both ends, pole removal and five screen modes passed')
 place(0,'lds:large_box')
 const buildGet=d.getBlock
 let tileReads=0
@@ -793,9 +828,9 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
   await edit(end);fields[0].v=mode;action('保存整屏');assert.deepEqual(lines(),[symbol]);timers[1]();all(mode===2?1:3)
  }
  await edit(end);fields[0].v=3;fields[3].v='120';action('保存整屏')
- assert.deepEqual(lines(),['§c○','§e120']);timers[1]();all(1)
+ assert.deepEqual(lines(),['§e120']);timers[1]();all(1)
  player.location={x:500,y:4,z:8};timers[60]();assert.equal(shapes.size,0);assert(!timers[1])
- player.location={x:0,y:4,z:8};timers[60]();assert.equal(shapes.size,2)
+ player.location={x:0,y:4,z:8};timers[60]();assert.equal(shapes.size,1)
  await edit(end);action('清空整屏');assert.equal(records.size+shapes.size,0);all(0)
  for(let z=100;z<132;z++)for(let y=1;y<=6;y++)add(0,y,z,'east')
  const edge=d.getBlock({x:0,y:5,z:130})
@@ -808,6 +843,26 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  }
  assert.equal(glow(edge),1)
  await edit(edge);action('清空整屏');all(0)
+ const solo=add(40,3),nextTile=add(41,3)
+ await edit(solo);fields[1].v='甲';fields[11].v=true
+ for(let i=0;i<4;i++)fields[12+i*2].v='乙丙丁戊'[i]
+ action('只设置点击的这一格')
+ api.updateViewers([player])
+ assert.deepEqual(lines(),['§c甲'])
+ for(const c of '乙丙丁戊甲'){
+  system.currentTick+=60;timers[1]();assert.deepEqual(lines(),['§c'+c])
+ }
+ await edit(nextTile);fields[1].v='单';action('保存整屏')
+ assert.equal(records.size,2)
+ await edit(solo);assert.equal(fields[12].v,'乙');action('清空整屏')
+ await edit(nextTile);action('清空整屏')
+ const leftTile=add(50,3),rightTile=add(51,3)
+ await edit(leftTile);fields[1].v='原';action('保存整屏')
+ await edit(rightTile);fields[1].v='新';action('只设置点击的这一格')
+ assert.deepEqual(lines().sort(),['§c原','§c新'].sort())
+ await edit(leftTile);action('清空整屏')
+ await edit(rightTile);action('清空整屏')
+ console.log('Independent adjacent tiles and five-page loop passed')
  console.log('VMS backlight: all hues, dawn/dusk, blink, saved power switch, sign presets, split, clear and 192-tile batching passed')
  assert.equal(records.size+shapes.size+api.playing.size,0)
  console.log('VMS: blank tiles, shared text, side inheritance, seam scroll, resize, hole, reload, lane glyphs, 32x6 and sleep passed')
@@ -936,8 +991,16 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  const readSign=()=>screenShapes().map(t=>t.line).join('')
  assert(readSign().startsWith('§c临东'))
  const switchMode=async n=>{await click(0);fields[0].v=n;action('保存并运行')}
- await switchMode(1);assert.equal(readSign(),'§e路口黄闪　减速慢行')
- await switchMode(2);assert.equal(readSign(),'§c交通管制　禁止通行')
+ await click(3);fields[20].v=true;fields[22].v='停';fields[23].v='缓';fields[24].v='行';fields[5].v=0;action('保存整屏')
+ assert(['§c停','§e缓','§a行'].includes(readSign()),readSign())
+ const aspects=new Set()
+ for(let i=0;i<130;i++){advance(i);aspects.add(readSign())}
+ assert.deepEqual(aspects,new Set(['§c停','§e缓','§a行']))
+ await switchMode(1);assert.equal(readSign(),'§e路口黄闪 减速慢行')
+ await switchMode(0);assert(aspects.has(readSign()))
+ await click(3);fields[20].v=false;fields[5].v=1;action('保存整屏')
+ await switchMode(1);assert.equal(readSign(),'§e路口黄闪 减速慢行')
+ await switchMode(2);assert.equal(readSign(),'§c交通管制 禁止通行')
  await switchMode(3);assert.equal(readSign(),'');assert.equal(road.permutation.getState('lds:glow'),0)
  await switchMode(0);assert(readSign().startsWith('§c临东'))
  await tools(0);action('情报板联动');fields[0].v=1;fields[3].v='前方施工';action('保存通知')

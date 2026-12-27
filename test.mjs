@@ -102,6 +102,14 @@ for(const id of catalog.groups[0].items){
    assert(bars.every(b=>Math.abs(b.origin[2]+b.size[2]/2)+b.size[2]/2<8))
    assert.equal(bars.filter(b=>b.rotation?.[1]).length,2)
   }else if(k==='etc_bend'){
+   const [foot,brace,beam]=JSON.parse(fs.readFileSync('RP/models/blocks/etc_bend.geo.json'))['minecraft:geometry'][0].bones[0].cubes
+   const pitch=brace.rotation[0]*Math.PI/180
+   for(const [sign,part] of [[-1,foot],[1,beam]]){
+    const y=brace.pivot[1]+sign*brace.size[1]*Math.cos(pitch)/2
+    const z=brace.pivot[2]-sign*brace.size[1]*Math.sin(pitch)/2
+    assert(y>=part.origin[1]&&y<=part.origin[1]+part.size[1])
+    assert(Math.abs(z-(sign===1?-3:0))<.1)
+   }
    assert(!desc.states)
    assert.deepEqual(desc.traits['minecraft:placement_direction'].enabled_states,['minecraft:cardinal_direction'])
    assert.equal(block.permutations.length,3)
@@ -318,7 +326,7 @@ for(const k of ['box','large_box']){
 console.log('Cabinet texture coordinates verified; solar second in the same collapsible group')
 
 // Count model quads across all states, excluding inventory badges.
-const budgets={etc_bend:16,vms_truss:50,vms_leg:42,vms:11,its_camera:26,its_flash:15,its_dome:26,its_rsu:25,its_radar:15,its_lidar:25,ped_column:37,led_pole:6,led_arm:6,led_tile:1,road_stud:1,rail_base:130,rail_signal:200,round:245,left:245,through:245,right:245,uturn:245,bike:245,bike_left:245,solar:933,tram:254,ped:171,timer:157,screen:123,box:65,large_box:95,ped_button:32,pole:6,arm_x:18}
+const budgets={etc_bend:16,vms_truss:50,vms_leg:42,vms:11,its_camera:26,its_flash:15,its_dome:26,its_rsu:25,its_radar:15,its_lidar:25,ped_column:37,led_pole:6,led_arm:14,led_tile:1,road_stud:1,rail_base:130,rail_signal:200,round:245,left:245,through:245,right:245,uturn:245,bike:245,bike_left:245,solar:933,tram:254,ped:171,timer:157,screen:123,box:65,large_box:95,ped_button:32,pole:6,arm_x:18}
 let quads=0
 for(const [k,limit] of Object.entries(budgets)){
  const model=JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry'][0]
@@ -399,6 +407,7 @@ console.log('Timer filters, final-nine option and pedestrian column states passe
  for(const width of [2,4,9,18,36,64])for(let mode=1;mode<=6;mode++)for(const loop of [false,true]){
   const p=lib.boardPlan(msg,[mode,1,0,loop],width)
   const frames=Array.from({length:p.count},(_,i)=>lib.captionFrame(p,i))
+  assert(!frames.flat().some(s=>/[\u3000\ufffd]/.test(s)))
   assert(frames.every(lines=>lines.length<=2&&lines.every(s=>Array.from(s).length<=width)))
   for(const c of msg)assert(frames.some(rows=>rows.join('').includes(c)))
   if(loop&&mode<=4)for(let i=0;i<frames.length;i++){

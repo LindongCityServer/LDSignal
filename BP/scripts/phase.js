@@ -126,6 +126,14 @@ export function captionPlan(message,[mode,speed,hold,loop],columns=6){
  return {mode,columns,lines,height,reverse,count,period,hold:hold*20,loop,short:horizontal&&rows.every(r=>r.length<=columns)}
 }
 export function captionFrame(p,index){
+ if(p.parts){
+  for(const part of p.parts){
+   if(index>=part.count){index-=part.count;continue}
+   p.atEdge=index===0||index===part.count-1
+   const rows=p.mode?captionFrame(part,index):part.lines
+   return rows.length===p.height?rows:[rows[0],'']
+  }
+ }
  if(p.tape){
   const start=p.reverse?(p.pauseAt-index+p.count)%p.count:index
   if(p.mode<=2)return p.tape.map(row=>row.slice(start,start+p.columns).join(''))
@@ -168,7 +176,7 @@ export function boardPlan(message,options,cols){
   p.count=width+2
   p.pauseAt=width-cols
   p.tape=lines.map(row=>{
-   const line=row.concat(Array(p.count-row.length).fill('　'))
+   const line=row.concat(Array(p.count-row.length).fill(' '))
    return line.concat(line.slice(0,cols))
   })
  }else{

@@ -38,12 +38,19 @@ def smart(root, put, blocks, names, perms):
         uv={} if flat else {f:face(5,4,2,1) for f in 'up down south west east'.split()}
         uv['up' if flat else 'north']=face(*rect)
         cube=dict(origin=origin,size=size,uv=uv)
-        model=dict(description=dict(identifier=geo,texture_width=16,texture_height=16,visible_bounds_width=2,visible_bounds_height=2,visible_bounds_offset=[0,.5,0]),bones=[dict(name='body',cubes=[cube])])
+        bones=[dict(name='body',cubes=[cube])]
+        if k=='led_arm':
+            for side,x in [('left',-14.1),('right',8)]:
+                bones.append(dict(name=side,cubes=[dict(origin=[x,6.5,-1.5],size=[6.1,3,3],uv={a:b for a,b in uv.items() if a not in ('east','west')})]))
+        model=dict(description=dict(identifier=geo,texture_width=16,texture_height=16,visible_bounds_width=2,visible_bounds_height=2,visible_bounds_offset=[0,.5,0]),bones=bones)
         put('RP/models/blocks/'+k+'.geo.json',{'format_version':'1.21.0','minecraft:geometry':[model]})
         desc=dict(identifier=ident,menu_category=dict(category='construction',group='lds:signals'),traits={'minecraft:placement_direction':dict(enabled_states=['minecraft:cardinal_direction'],y_rotation_offset=180)},states={'lds:s':[0,1,2,3]})
         def mat(s):return {'*':dict(texture='ld_strip'+str(s),render_method='opaque',face_dimming=False,ambient_occlusion=0.0)}
         box=dict(origin=origin,size=size if not flat else [size[0],1,size[2]])
         comp={'minecraft:geometry':dict(identifier=geo),'minecraft:material_instances':mat(0),'minecraft:selection_box':box,'minecraft:collision_box':False if flat else [box],'minecraft:light_dampening':0}
+        if k=='led_arm':
+            desc['states']['lds:join']=[0,1,2,3]
+            comp['minecraft:geometry']['bone_visibility']={side:f"q.block_state('lds:join') == {i} || q.block_state('lds:join') == 3" for i,side in enumerate(['left','right'],1)}
         rules=perms+[dict(condition=f"q.block_state('lds:s') == {s}",components={'minecraft:material_instances':mat(s)}) for s in (1,2,3)]
         put('BP/blocks/'+k+'.json',{'format_version':'1.26.60','minecraft:block':dict(description=desc,components=comp,permutations=rules)})
     return atlas

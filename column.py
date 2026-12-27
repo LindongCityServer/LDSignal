@@ -5,8 +5,8 @@ def column(root,put,blocks,names,perms,terrain,src,sprites,digits):
     atlas=Image.new('P',(128,256),1)
     atlas.putpalette(bytes.fromhex('090b10decda8f12c330ae989'))
     pen=ImageDraw.Draw(atlas)
-    for y in (20,54):
-        pen.ellipse((8,y-15,38,y+15),fill=0)
+    for y in (19,54):
+        pen.ellipse((14,y-16,32,y+16),fill=0)
     pen.rectangle((6,76,40,221),fill=0)
     pen.rectangle((64,0,127,191),fill=0)
     for i,(name,color) in enumerate([('stand',3),('walk',5),('step',5)]):
@@ -27,15 +27,15 @@ def column(root,put,blocks,names,perms,terrain,src,sprites,digits):
     def uv(x,y,w,h):return dict(uv=[x,y],uv_size=[w,h])
     faces={side:uv(81,212,6,6) for side in 'up down south west east'.split()}
     faces['north']=uv(0,0,46,240)
-    box=dict(origin=[-2.3,0,-1.5],size=[4.6,24,3])
+    box=dict(origin=[-4,0,-2],size=[8,24,4])
     bones=[dict(name='body',cubes=[dict(**box,uv=faces)])]
     vis={}
     def panel(name,x,y,w,h,rect,expr):
-        bones.append(dict(name=name,cubes=[dict(origin=[round(x-w/2,5),round(y-h/2,5),-1.53],size=[w,h,.01],uv=dict(north=rect))]))
+        bones.append(dict(name=name,cubes=[dict(origin=[round(x-w/2,5),round(y-h/2,5),-2.04],size=[w,h,.01],uv=dict(north=rect))]))
         vis[name]=expr
     s,t,u=["q.block_state('lds:"+v+"')" for v in 'stu']
     for i,name in enumerate(('stop','walk','step')):
-        panel(name,0,22,1.68,2.2,uv(74,4+64*i,44,57),f'{s} == {i+1}')
+        panel(name,0,22,2.15,2.45,uv(74,4+64*i,44,57),f'{s} == {i+1}')
     for side,x,q in [('t',-1.04,t),('u',1.04,u)]:
         for seg,(dx,dy) in zip('abcdefg',[(0,1.5),(.74,.75),(.74,-.75),(0,-1.5),(-.74,-.75),(-.74,.75),(0,0)]):
             term=' || '.join(f'{q} == {j}' for j,pattern in enumerate(digits[:16 if side=='t' else 10]) if seg in pattern)
@@ -45,7 +45,7 @@ def column(root,put,blocks,names,perms,terrain,src,sprites,digits):
     model=dict(description=dict(identifier=geo,texture_width=128,texture_height=256,visible_bounds_width=2,visible_bounds_height=2,visible_bounds_offset=[0,.75,0]),bones=bones)
     put('RP/models/blocks/ped_column.geo.json',{'format_version':'1.21.0','minecraft:geometry':[model]})
     desc=dict(identifier=ident,menu_category=dict(category='construction',group='lds:signals'),traits={'minecraft:placement_direction':dict(enabled_states=['minecraft:cardinal_direction'],y_rotation_offset=180)},states={'lds:s':[0,1,2,3,4],'lds:t':list(range(16)),'lds:u':list(range(10))})
-    hit=dict(origin=[-2.5,0,-1.5],size=[5,16,3])
+    hit=dict(origin=[-4,0,-2],size=[8,16,4])
     comp={'minecraft:geometry':dict(identifier=geo,bone_visibility=vis),'minecraft:material_instances':{'*':dict(texture='ld_column',render_method='opaque',face_dimming=False,ambient_occlusion=0.0)},'minecraft:selection_box':hit,'minecraft:collision_box':[hit],'minecraft:light_dampening':0}
     put('BP/blocks/ped_column.json',{'format_version':'1.26.60','minecraft:block':dict(description=desc,components=comp,permutations=perms)})
 

@@ -23,9 +23,9 @@ def gantries(root,put,blocks,names,terrain,perms):
         desc=dict(identifier=ident,menu_category=dict(category='construction',group='lds:signals'))
         comp={'minecraft:geometry':dict(identifier=geo),'minecraft:material_instances':{'*':dict(texture='ld_gantry',render_method='opaque')},'minecraft:light_dampening':0}
         if k=='etc_bend':
-            # North-pointing terminal. The straight arm spigot enters from z=-8.
+            # Bedrock positive pitch moves the upper end towards local -Z. The straight arm spigot enters from z=-8.
             member([0,1,0],[4,2,4])
-            member([0,4.65,-1.5],[3.4,7.8,3.4],'up down',[-23.2,0,0])
+            member([0,4.65,-1.5],[3.4,7.8,3.4],'up down',[23.2,0,0])
             member([0,8,-4.65],[3,3,6.7])
             desc['traits']={'minecraft:placement_direction':dict(enabled_states=['minecraft:cardinal_direction'],y_rotation_offset=0)}
             rules=perms

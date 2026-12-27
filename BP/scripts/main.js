@@ -99,6 +99,7 @@ function sleep(c){
  for(const [e,j] of extras)if(j.c===c)cancelDigit(e)
   clearLED(c.p)
   live.delete(c);lane(c).delete(c)
+  if(signLinks.size)syncSignals(c)
   if(!live.size&&!screens.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
 // Binding checks run only on user interaction, never in the animation loop.
@@ -347,9 +348,9 @@ function advanceCaptions(now){
   const rows=p.chars?columnRows(p,p.index):captionFrame(p,p.index)
   try{
    for(let i=0;i<rows.length;i++)if(rows[i]!==p.rows[i])e.text[i].setText(p.color+(rows[i]||' '))
-   if(e.vm&&p.mode===6)vmLight(e,!!rows[0])
+   if(e.vm&&p.mode===6)vmLight(e,rows.some(Boolean))
    p.rows=rows
-   p.next=now+p.period+(!p.index||p.index===(p.pauseAt??(p.mode===6?end-1:end))?p.hold:0)
+   p.next=now+p.period+(p.parts?p.atEdge?p.hold:0:!p.index||p.index===(p.pauseAt??(p.mode===6?end-1:end))?p.hold:0)
    if(restore){p.done=true;playing.delete(e)}
   }catch{clearText(e);e.last=-1}
  }
@@ -426,7 +427,7 @@ function drawText(d,b,e,n){
  if(!n){clearText(e);return}
  const prefs=e.panelSettings??=settingsAt(d,e)
  const column=e.kind===16
- const msg=(prefs.captions??(column?columnCaptions:captions))[n-1]
+ const msg=(prefs.captions??(column?columnCaptions:captions))[n-1]?.replace(/\u3000/g,' ')
  if(!msg){clearText(e);return}
  const opt=prefs.motion?.[n-1]
  const chars=column?Array.from(msg):null
@@ -437,7 +438,7 @@ function drawText(d,b,e,n){
  if(!rows.length){clearText(e);return}
  const color=['','§c','§e','§a'][n]
  const longest=plan?6:Math.max(...rows.map(t=>Array.from(t).length))
- const scale=column?.48:Math.min(rows.length===2?1.31:1.65,6.42/longest)
+ const scale=column?.50:Math.min(rows.length===2?1.31:1.65,6.42/longest)
  const old=e.playback
  if(e.text?.length!==rows.length||!!old!==!!plan||!plan&&e.panelScale!==scale)clearText(e)
  playing.delete(e)
@@ -448,7 +449,7 @@ function drawText(d,b,e,n){
   const [x,z]=normals[face]
   e.text=[]
   screens.set(e,d)
-  const depth=column?-.101:.557
+  const depth=column?-.14:.522
   e.panelView={face,depth,range:Infinity,parts:e.text}
   // DebugText anchors above the visual centre of its glyphs. Calibrated from
   // the 1-block panel: 82 px of vertical drift at 735 px/block and scale 7/6.
@@ -472,11 +473,11 @@ function paint(d,e,n){
  if(!n)clearLED(e)
  // The after-break event already sees air. Removing a label must never depend on the block.
  if(e.kind===9&&!n){clearText(e);e.last=0;e.retry=false;return}
- if(e.last===n)return
+ if(e.last===n&&!(e.kind===9&&n&&!e.text&&!e.blankCaption))return
  try{
   const b=d.getBlock(e)
   if(!b||b.typeId!==kinds[e.kind]){clearText(e);e.last=-1;e.retry=true;return}
-  if(e.kind===9){drawText(d,b,e,n);e.last=n;e.retry=false;return}
+  if(e.kind===9){drawText(d,b,e,n);e.blankCaption=!e.text;e.last=n;e.retry=false;return}
   const original=b.permutation
   e.face=directions.indexOf(original.getState('minecraft:cardinal_direction'))
   let a=original
@@ -914,6 +915,7 @@ function render(c,t){
   a.pending&=~grant
   a.green=green
  }
+ if(signLinks.size)syncSignals(c)
  c.flash=false
  for(const e of c.list){
    if(e.retry||e.kind===10)continue
@@ -1106,8 +1108,16 @@ function vmMatch(b,face){
  return b?.typeId===vmType&&b.permutation.getState(vmDir)===directions[face]
 }
 // Only a build/edit operation explores the connected surface.
-function vmScan(b){
+function vmScan(b,editing=false,single=false){
+ const owner=editing?vmAt(b.dimension,b.location):undefined
+ if(editing&&owner){
+  const {d,p,w,h,face}=owner
+  return {r:vmRecord(d,p.x,p.y,p.z,w,h,face),old:owner}
+ }
+ const isolated=()=>({r:vmRecord(d,p.x,p.y,p.z,1,1,face)})
+
  const d=b.dimension,p=b.location,face=directions.indexOf(b.permutation.getState(vmDir))
+ if(single)return isolated()
  const k=face%2?'z':'x',seen=new Set(),todo=[[0,0]]
  let left=0,right=0,low=0,high=0,count=0
  while(todo.length){
@@ -1116,13 +1126,15 @@ function vmScan(b){
   seen.add(id)
   const pos={...p,[k]:p[k]+i,y:p.y+j}
   const tile=d.getBlock(pos)
-  if(!vmMatch(tile,face))continue
+  if(!vmMatch(tile,face)||editing&&vmAt(d,pos))continue
   count++
   left=Math.min(i,left);right=Math.max(i,right);low=Math.min(j,low);high=Math.max(j,high)
+  if(editing&&(right-left>=32||high-low>=6))return isolated()
   if(right-left>=32||high-low>=6)throw Error('单屏最多 32 格宽、6 格高，请留一格分屏。')
   todo.push([i+1,j],[i-1,j],[i,j+1],[i,j-1])
  }
  const w=right-left+1,h=high-low+1
+ if(editing&&count!==w*h)return isolated()
  if(count!==w*h)throw Error('请将同向屏块拼成完整矩形，再设置整屏。')
  const r=vmRecord(d,p.x+(k==='x'?left:0),p.y+low,p.z+(k==='z'?left:0),w,h,face)
  const existing=[]
@@ -1193,29 +1205,39 @@ function vmForget(e,replacement){
  bucket?.delete(e)
  if(!bucket?.size)vmCells.delete(e.cell)
 }
+function playlist(pages,mode,speed,hold,loop,cols){
+ const parts=pages.map(pair=>{
+  const lines=pair.filter(Boolean)
+  return mode?boardPlan(lines.join('\n'),[mode,speed,0,false],cols):{lines,count:1,height:lines.length}
+ })
+ const height=Math.max(...parts.map(p=>p.height))
+ const width=mode?cols:Math.max(...pages.flat().map(s=>Array.from(s).length))
+ const period=mode?parts[0].period:[80,60,40][speed]
+ return {parts,height,width,mode,period,hold:hold*20,loop,count:parts.reduce((n,p)=>n+p.count,0)}
+}
 function vmRender(e,cfg){
  const {mode=0,color=0,speed=1,hold=0,loop=true,style=0}=cfg
- const rows=cfg.rows.filter(Boolean)
+ const pages=!style&&cfg.pages?[cfg.rows,...cfg.pages].filter(pair=>pair.some(Boolean)).map(pair=>pair.map(s=>s.replace(/\u3000/g,' '))):null
+ const rows=(pages?.[0]??cfg.rows).filter(Boolean).map(s=>s.replace(/\u3000/g,' '))
  const symbols=['','↓','×','○','↙','↘']
  if(!style&&!rows.length)return
  const cols=Math.min(64,Math.max(2,Math.floor(2.25*e.w/e.h)))
- const plan=!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
- const lines=style===3?['○',cfg.limit]:style?[symbols[style]]:plan?captionFrame(plan,0):rows
+ const cycle=pages?.length>1
+ const plan=cycle?playlist(pages,mode,speed,hold,loop,cols):!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
+ const lines=style===3?[cfg.limit]:style?[symbols[style]]:plan?captionFrame(plan,0):rows
  e.hue=style?(style===2||style===3?1:3):color+1
  const tint=vmColors[e.hue-1]
- const longest=plan?cols:Math.max(1,...lines.map(s=>Array.from(s).length))
- const scale=style?3.15*Math.min(e.w,e.h):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
+ const longest=plan?plan.width??cols:Math.max(1,...lines.map(s=>Array.from(s).length))
+ const scale=style===3?Math.min(2.9*e.h,3.1*e.w/cfg.limit.length):style?3.15*Math.min(e.w,e.h):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
  const [x,z]=normals[e.face],depth=.334
  e.text=[]
  e.panelView={face:e.face,depth,range:Infinity,parts:e.text}
  screens.set(e,e.d)
  if(plan)e.playback=Object.assign(plan,{index:0,remaining:plan.period+hold*20,color:tint,rows:lines})
  for(const [i,line] of lines.entries()){
-  const number=style===3&&i===1
-  const size=number?scale*(line.length>2?.29:.38):scale
+  const size=scale
   const y=e.y+.5+.096*size+(style?0:(lines.length-1-2*i)*.218*e.h)
-  const offset=depth-(number?.012:0)
-  addSignRow(e.d,e,e.face,x,z,offset,y,size,(number?'§e':tint)+(line||' '))
+  addSignRow(e.d,e,e.face,x,z,depth,y,size,(style===3?'§e':tint)+(line||' '))
  }
  setAudience(e.d,e,e.panelView)
 }
@@ -1274,7 +1296,7 @@ function vmRefresh(level){
   else if(e.night!==(level===2)||e.retryLight){
    e.night=level===2
    if(e.retryLight){e.retryLight=false;e.target=undefined}
-   vmLight(e,e.playback?.mode!==6||!!e.playback.rows[0])
+   vmLight(e,e.playback?.mode!==6||e.playback.rows.some(Boolean))
   }
  }
 }
@@ -1284,7 +1306,10 @@ function vmExtend(b){
  if(!touching)return
  try{
   const {r,old}=vmScan(b)
-  if(old&&old.id!==r.id)vmSave(r,old,JSON.parse(world.getDynamicProperty(old.id)))
+  if(old&&old.id!==r.id){
+   const cfg=readTool(old.id)
+   if(!cfg.lock)vmSave(r,old,cfg)
+  }
  }catch{} // A partial new row leaves the old display intact.
 }
 function vmRemove(e,p){
@@ -1297,14 +1322,16 @@ function vmRemove(e,p){
  vmSave(vmRecord(e.d,q.x,q.y,q.z,w,h,e.face),e,JSON.parse(world.getDynamicProperty(e.id)))
 }
 async function vmPanel(p,b){
- const {r,old}=vmScan(b)
+ const {r,old}=vmScan(b,true)
  const cfg=old?JSON.parse(world.getDynamicProperty(old.id)):{}
  const f=new CustomForm(p,'电子情报板 · '+r.w+' × '+r.h)
- f.label('任意一块可设置整屏。每行最多 128 字。文字自动缩放，滚动时跨屏连续显示。不同屏之间请留一格。')
- const style=dropdown(f,'内容',['自定义文字','向下通行箭头','红叉','限速圆牌','向左下并道','向右下并道'],cfg.style??0)
- const input=(name,initial)=>{
+ f.label('每行最多 128 字。相邻小屏请先锁定原屏尺寸，再放新屏。')
+ const style=dropdown(f,'内容',['自定义文字','向下通行箭头','红叉','限速数字','向左下并道','向右下并道'],cfg.style??0)
+ const input=(name,initial,visible)=>{
   const v=new ObservableString(initial,{clientWritable:true})
-  f.textField(name,v);return ()=>v.getData().trim()
+  f.textField(name,v,visible?{visible}:{})
+  f.label(v,visible?{visible}:{})
+  return ()=>v.getData().replace(/\u3000/g,' ').trim()
  }
  const top=input('第一行',cfg.rows?.[0]??''),bottom=input('第二行',cfg.rows?.[1]??'')
  const limit=input('限速数字（1–199）',cfg.limit??'100')
@@ -1316,27 +1343,49 @@ async function vmPanel(p,b){
  f.toggle('循环播放',loop)
  const enabled=new ObservableBoolean(cfg.enabled!==false,{clientWritable:true})
  f.toggle('开启显示（关闭保留内容）',enabled)
- f.label('背光随内容变色，夜间自动增强。限速牌跟随红色外圈。')
+ const lock=new ObservableBoolean(cfg.lock??false,{clientWritable:true})
+ f.toggle('锁定屏幕尺寸，允许相邻独立屏',lock)
+ const multi=new ObservableBoolean(!!cfg.pages,{clientWritable:true})
+ f.toggle('五屏轮播 · 上方两行为第 1 屏，跳过空屏',multi)
+ const pages=Array.from({length:4},(_,i)=>[0,1].map(j=>input('第 '+(i+2)+' 屏 · '+(j?'下行':'上行'),cfg.pages?.[i]?.[j]??'',multi)))
+ const sync=new ObservableBoolean(!!cfg.signal,{clientWritable:true})
+ f.toggle('跟随信号灯 · 优先于轮播，需控制箱联动',sync)
+ const group=dropdown(f,'跟随哪组灯',labels,cfg.signal?.group??0,sync)
+ const signals=captions.map((msg,i)=>input(['红灯','黄灯','绿灯'][i]+'字幕',cfg.signal?.texts[i]??msg,sync))
+ f.label('联动通知优先。常规文字按播放方式轮播，静态多屏每屏至少停留 2 秒。')
  function button(title,fn){
   f.button(title,()=>{
    try{
     if(!p.isValid||!p.hasTag('ldsignal.edit')||p.dimension.id!==r.d.id||dist(b.location,p.location)>100)throw Error('请靠近情报板后重试。')
     const current=r.d.getBlock(b.location)
     if(current?.typeId!==vmType)throw Error('屏块已移除。')
-    const now=vmScan(current)
+    const now=vmScan(current,true)
     if(now.r.id!==r.id||now.old!==old)throw Error('屏幕已变更，请重新打开。')
     fn();f.close()
    }catch(err){p.sendMessage(String(err))}
   })
  }
- button('保存整屏',()=>{
+ function saveBoard(one=false){
   const rows=[top(),bottom()]
-  if(rows.some(s=>Array.from(s).length>128||/[§\x00-\x1f]/.test(s)))throw Error('每行最多 128 字，请勿输入格式符或控制符。')
+  const extra=multi.getData()?pages.map(pair=>pair.map(get=>get())):undefined
+  const signal=sync.getData()?{group:group(),texts:signals.map(get=>get())}:undefined
+  if([...rows,...(extra?.flat()??[]),...(signal?.texts??[])].some(s=>Array.from(s).length>128||/[§\x00-\x1f]/.test(s)))throw Error('每行最多 128 字，请勿输入格式符或控制符。')
   if(style()===3&&!/^[1-9]\d?$|^1\d\d$/.test(limit()))throw Error('限速请填 1–199 的整数。')
-  if(!style()&&!rows.some(Boolean)){if(old)vmForget(old);return}
-  vmSave(r,old,{follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
-  p.sendMessage('已保存 '+r.w+' × '+r.h+' 情报板。')
- })
+  if(!style()&&!signal&&!extra?.flat().some(Boolean)&&!rows.some(Boolean)){
+   if(one)throw Error('请先填写单格内容。')
+   if(old)vmForget(old)
+   return
+  }
+  const target=one?vmScan(b,false,true).r:r
+  if(one&&old)vmRemove(old,b.location)
+  vmSave(target,one?undefined:old,{pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
+  p.sendMessage('已保存 '+target.w+' × '+target.h+' 情报板。'+(signal&&!cfg.follow?'请在控制箱的情报板联动中点选此屏。':''))
+ }
+ button('保存整屏',()=>saveBoard())
+ if(r.w*r.h>1){
+  if(old)f.label('单独设置此格后，原内容保留在剩余的最大矩形。')
+  button('只设置点击的这一格',()=>saveBoard(true))
+ }
  if(cfg.follow)button('解除控制箱联动',()=>vmSave(r,old,{...cfg,follow:undefined}))
  if(old)button('清空整屏',()=>vmForget(old))
  f.button('取消',()=>f.close())
@@ -1466,6 +1515,7 @@ function detach(c,p,broken=false){
   save(c)
 }
 world.afterEvents.playerBreakBlock.subscribe(({block:b,brokenBlockPermutation:old})=>{
+  if(old.type.id==='lds:pole'||old.type.id==='lds:led_pole')joinArms(b.dimension,b.location)
   if(old.type.id===vmType){const sign=vmAt(b.dimension,b.location);if(sign)vmRemove(sign,b.location);return}
   if(old.type.id===fillId){trackFill(b.dimension,b.location,false);return}
   if(cabinetTypes.includes(old.type.id))expand(section(b.dimension,b.location),b.dimension,b.location,0)
@@ -1577,6 +1627,36 @@ function candidates(d,pos){
  nearby(d,pos,72)
  return [...live].filter(c=>c.d.id===d.id&&fits(c,pos)).sort((a,b)=>dist(a.p,pos)-dist(b.p,pos))
 }
+// Local placement/break events only. Geometry is mirrored in X in Bedrock.
+function joinArms(d,pos,placed){
+ const arm='lds:led_arm',faceOf=b=>directions.indexOf(b.permutation.getState(vmDir))
+ const get=(x,z)=>{try{return d.getBlock({x,y:pos.y,z})}catch{}}
+ function update(b){
+  const face=faceOf(b)
+  if(face<0)return
+  const [nx,nz]=normals[face],{x,z}=b.location
+  const pole=s=>['lds:led_pole','lds:pole'].includes(get(x+s*nz,z-s*nx)?.typeId)
+  const join=Number(pole(-1))+2*Number(pole(1))
+  if(b.permutation.getState('lds:join')!==join)b.setPermutation(b.permutation.withState('lds:join',join))
+ }
+ if(placed?.typeId===arm){
+  let face=faceOf(placed)
+  for(const [dx,dz] of normals){
+   const other=get(pos.x+dx,pos.z+dz)
+   if(!other||other===placed)continue
+   const f=other.typeId===arm||other.typeId==='lds:led_pole'?faceOf(other):-1
+   if(other.typeId===arm&&(f%2===0)!==!!dx)continue
+   if(other.typeId!==arm&&!['lds:pole','lds:led_pole'].includes(other.typeId))continue
+   if(f>=0&&(f%2===0)===!!dx)face=f
+   else if((face%2===0)!==!!dx)face=(face+1)%4
+   break
+  }
+  orient(placed,face);update(placed)
+ }else for(const [dx,dz] of normals){
+  const b=get(pos.x+dx,pos.z+dz)
+  if(b?.typeId===arm)update(b)
+ }
+}
 function autoLink(b,p,face){
  const d=b.dimension,pos=b.location,kind=kinds.indexOf(b.typeId)
  const options=candidates(d,pos)
@@ -1599,12 +1679,13 @@ function autoLink(b,p,face){
  link(d,pos,kind,c,{group,pole:face+1,show:world.getDynamicProperty(preference(d,pos))!==false})
  p.sendMessage('已连接 · '+labels[group]+' · '+modes[c.mode]+(kind===10?' · 右键申请，潜行右键设置':''))
 }
+const deviceLimit=c=>c?.large?128:64
 function collect(c,p){
  const prefix='waiting:'+c.d.id+':'
  for(const id of world.getDynamicPropertyIds()){
   if(!id.startsWith(prefix))continue
   const [x,y,z]=id.slice(prefix.length).split(',').map(Number),pos={x,y,z}
-  if(!fits(c,pos)||c.list.length>=64&&world.getDynamicProperty(id)<12)continue
+  if(!fits(c,pos)||c.list.length>=deviceLimit(c)&&world.getDynamicProperty(id)<12)continue
   let b
   try{b=c.d.getBlock(pos)}catch{continue}
   if(!b)continue
@@ -1614,6 +1695,7 @@ function collect(c,p){
  }
 }
 world.afterEvents.playerPlaceBlock.subscribe(({block:b,player:p})=>{
+ if(['lds:led_arm','lds:led_pole','lds:pole'].includes(b.typeId))joinArms(b.dimension,b.location,b)
  if(b.typeId===vmType){if(vmCells.size)vmExtend(b);return}
  if(b.typeId===fillId){setFill(b,0);return}
  if(cabinetTypes.includes(b.typeId)){
@@ -1652,7 +1734,7 @@ function link(d,pos,kind,target,settings){
  if(run&&prev)pos={x:prev.x,y:prev.y,z:prev.z}
  if(run&&target&&prev&&!fits(target,{...pos,[axis(prev)]:pos[axis(prev)]+prev.len-1}))throw Error('整段超出绑定半径')
  const touched=[...new Set([current,target].filter(Boolean))]
- const capacity=Math.max(64,target?.list.length??0)
+ const capacity=Math.max(deviceLimit(target),target?.list.length??0)
  const snapshots=touched.map(c=>[c,c.list])
  try{
   for(const c of touched)c.list=c.list.filter(e=>dist(e,pos)!==0)
@@ -1664,7 +1746,7 @@ function link(d,pos,kind,target,settings){
     mergeRun(target.list,entry)
     if(!prev&&entry.len>1)entry.gap=pos[axis(entry)]
    }
-   if(target.list.length>=capacity)throw Error('目标箱已满，最多 64 台或段')
+   if(target.list.length>=capacity)throw Error('目标箱已满，最多 '+capacity+' 台或段')
    target.list.push(entry)
   }
   // Commit the destination before clearing the source. Revert both on storage failure.
@@ -1718,6 +1800,7 @@ async function devicePanel(p,b,chosen=null,draft=null){
   columnSpeed=dropdown(f,'滚动速度',['慢','正常','快'],prefs.speed??1)
  }
  if(kind===9){
+  f.label('字幕仅在屏幕正面显示。若朝向不对，可展开下方方向设置。')
   f.label('静态每行 6 字，单栏可自动分两行。动态每种灯色共 64 字，横向按行滚动，纵向和翻页每 6 字换行。留空熄屏。')
   for(const [i,label] of ['红灯','黄灯','绿灯'].entries()){
    const msg=(draft?.captions??local.captions??captions)[i]
@@ -1828,12 +1911,46 @@ function boardNotice(e,cfg){
  if(!signLinks.has(id))signLinks.set(id,new Set())
  signLinks.get(id).add(e)
  const n=m.notice??0
- if(!n)return cfg
+ if(!n){
+  if(!cfg.signal)return cfg
+  e.signalConfig=cfg
+  return signalContent(e,boxes.get(id))
+ }
  if(n===3)return {...cfg,enabled:false}
  const text=m.messages?.[n]||reportText[n]
- return {...cfg,style:0,rows:[text,''],color:n===1?1:n===4?5:0,mode:0}
+ return {...cfg,pages:undefined,style:0,rows:[text,''],color:n===1?1:n===4?5:0,mode:0}
+}
+function signAspect(c,g){
+ if(!c?.frames||!live.has(c))return 0
+ const a=c.call
+ return visual(a&&(a.mask&(1<<g))&&!(a.walk&(1<<g))?319:c.frames[g],9,true)
+}
+function signalContent(e,c){
+ const cfg=e.signalConfig,n=e.aspect=signAspect(c,cfg.signal.group)
+ const msg=cfg.signal.texts[n-1]
+ return msg?{...cfg,rows:cfg.mode?[msg]:captionRows(msg),style:0,pages:undefined,color:n-1}:{enabled:false}
+}
+function syncSignals(c){
+ const linked=signLinks.get(c.id)
+ if(!linked)return
+ for(const e of linked){
+  const cfg=e.signalConfig
+  if(!cfg||e.aspect===signAspect(c,cfg.signal.group))continue
+  try{
+   const next=signalContent(e,c)
+   clearText(e)
+   e.disabled=next.enabled===false
+   if(!e.disabled){
+    vmRender(e,next)
+    e.night=fillLevel()===2
+    ensureTimer()
+   }
+   vmLight(e,!e.disabled)
+  }catch{vmSleep(e)}
+ }
 }
 function dropNotice(e){
+ e.signalConfig=e.aspect=undefined
  if(!e.noticeId)return
  const set=signLinks.get(e.noticeId)
  set?.delete(e)
@@ -2058,7 +2175,7 @@ function noticePanel(p,c){
  return f.show()
 }
 function linkNotice(p,b,sel){
- const {r,old}=vmScan(b)
+ const {r,old}=vmScan(b,true)
  if(!old||old.id!==r.id)throw Error('请先设置情报板内容，再绑定。')
  if(sel.dimension!==b.dimension.id)throw Error('请选择同一维度的情报板。')
  const f=new CustomForm(p,'绑定情报板')
@@ -2098,7 +2215,7 @@ async function panel(p,c,advanced=false,draft=null){
    f.toggle(label,v)
    return ()=>v.getData()
  }
- f.label(c.solar?'独立运行 · '+modes[c.mode]+'\n上排左转，中排直行，下排右转。':'已连接 '+c.list.length+' 台 · '+modes[c.mode]+(c.list.length?'':'。在附近放灯就能自动连接。'))
+ f.label(c.solar?'独立运行 · '+modes[c.mode]+'\n上排左转，中排直行，下排右转。':'已连接 '+c.list.length+'/'+deviceLimit(c)+' 台 · '+modes[c.mode]+(c.list.length?'':'。在附近放灯就能自动连接。'))
  function button(name,fn){
    f.button(name,()=>{
      try{
@@ -2130,7 +2247,7 @@ async function panel(p,c,advanced=false,draft=null){
    if(c.solar&&pattern!==c.pattern)c.offset=(plan.total-Math.floor(half()/2)%plan.total)%plan.total
    Object.assign(c,{mode:mode(),pattern,plan})
    save(c)
-   p.sendMessage('已保存 · '+modes[c.mode]+(c.solar?' · 独立运行':' · '+c.list.length+' 台'))
+   p.sendMessage('已保存 · '+modes[c.mode]+(c.solar?' · 独立运行':' · '+c.list.length+'/'+deviceLimit(c)+' 台'))
   })
   button('开始采样 10 秒',()=>sampleBox(p,c))
   if(c.solar)return await f.show()
@@ -2199,7 +2316,9 @@ async function panel(p,c,advanced=false,draft=null){
 
 world.beforeEvents.playerInteractWithBlock.subscribe(e=>{
  const p=e.player,b=e.block
- if(e.itemStack?.typeId===vmType)return
+ const held=e.itemStack?.typeId
+ if(held===vmType)return
+ if(['lds:led_arm','lds:led_pole','lds:pole','lds:arm_x','lds:box'].includes(held)&&(b.typeId==='lds:led_arm'||b.typeId==='lds:led_pole'))return
  // Let native face placement handle static roadside equipment on LED supports.
  if((b.typeId==='lds:led_pole'||b.typeId==='lds:led_arm')&&e.itemStack?.typeId?.startsWith('lds:its_'))return
  if(e.isFirstEvent!==false)rememberPlace(e)
