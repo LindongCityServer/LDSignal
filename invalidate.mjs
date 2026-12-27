@@ -26,7 +26,7 @@ class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
  const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
- const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {refresh,autoLink,paint,sleep,wake,register,render,boundary,sampleBox,extras,drainDigits,clearLED,cost,halt,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
+ const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {scanCount:()=>epoch,refresh,autoLink,paint,sleep,wake,register,render,boundary,sampleBox,extras,drainDigits,clearLED,cost,halt,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }
 
@@ -90,3 +90,33 @@ const last=writes
 api.paint(d,e,163)
 assert.equal(writes,last)
 console.log('PASS unchanged x30, same-coordinate replacement, retained re-entry, mode transition, failed write and refresh retry; writes',writes)
+
+// Stationary players reuse the spatial scan. Failed writes still retry.
+api.refresh()
+const scans=api.scanCount()
+for(let i=0;i<30;i++)api.refresh()
+assert.equal(api.scanCount(),scans)
+failed.setPermutation=()=>{throw Error('unloaded')}
+e.last=-1
+failed.permutation=perm({'minecraft:cardinal_direction':'north'})
+c.dirty=true;api.render(c,0)
+assert(e.retry&&c.retry)
+failed.setPermutation=b.setPermutation
+api.refresh()
+assert.equal(api.scanCount(),scans)
+assert(!c.retry&&!e.retry&&c.dirty)
+api.render(c,0)
+assert.equal(read(failed,'s'),1)
+const remote={...c,p:{x:9000,y:100,z:0},list:[],frames:undefined}
+api.register(remote)
+assert(api.live.has(remote))
+api.refresh()
+assert(!api.live.has(remote))
+assert.equal(api.scanCount(),scans+1)
+const here=player.location
+player.location={...here,x:here.x+0.25}
+api.updateViewers([player])
+api.refresh()
+assert.equal(api.scanCount(),scans+2)
+assert(api.live.has(c))
+console.log('PASS stationary scan reuse, failed write retry, new remote cabinet and sub-block movement')

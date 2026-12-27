@@ -54,12 +54,12 @@ const e=c.list.at(-1)
 api.illuminate(d,e,68,c)
 c.mode=3
 api.drainDigits()
-assert(!e.led[1])
+assert(!e.led.number)
 c.mode=0
 api.illuminate(d,e,67,c)
 watcher.dimension={id:'nether'}
 api.drainDigits()
-assert(!e.led[1])
+assert(!e.led.number)
 watcher.dimension=d
 api.illuminate(d,e,66,c)
 api.clearLED(e)
@@ -80,9 +80,9 @@ for(let i=0;i<80&&api.extras.size;i++){
  p1.location={x:-1160+i*.01,y:75,z:-215}
  api.drainDigits()
 }
-const check=()=>c.list.filter(e=>e.led[1]).length
+const check=()=>c.list.filter(e=>e.led.number).length
 assert.equal(check(),128)
-for(const e of c.list.slice(0,128))assert.deepEqual(e.led[1].text.visibleTo,[p1])
+for(const e of c.list.slice(0,128))assert.deepEqual(e.led.number.text.visibleTo,[p1])
 for(const e of c.list)api.illuminate(d,e,70,c)
 while(api.extras.size)api.drainDigits()
 assert.equal(check(),140)
@@ -93,11 +93,11 @@ api.clearLED(target)
 api.illuminate(d,target,70,c)
 p1.location={x:-1160,y:75,z:-260}
 api.drainDigits()
-assert(!target.led[1])
+assert(!target.led.number)
 p1.location=watcher.location
 api.illuminate(d,target,70,c)
 api.drainDigits()
-assert(target.led[1])
+assert(target.led.number)
 api.updateViewers([])
 assert.equal(api.extras.size,0)
 assert.equal(shapes.size,0)

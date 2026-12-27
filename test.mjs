@@ -71,12 +71,53 @@ console.log('Verified all visible bones, 4–159 s, phases and '+total+' permuta
 const its=['camera','flash','dome','rsu','radar','lidar'].map(k=>'lds:its_'+k)
 const catalog=JSON.parse(fs.readFileSync('BP/item_catalog/crafting_item_catalog.json'))['minecraft:crafting_items_catalog'].categories[0]
 assert.equal(catalog.category_name,'construction')
-assert.deepEqual(catalog.groups[0].items,[kinds[0],'lds:solar',...kinds.slice(1),'lds:pole','lds:arm_x','lds:vms',...its,'lds:rail_base','lds:rail_signal','lds:box','lds:large_box'])
+assert.deepEqual(catalog.groups[0].items,[kinds[0],'lds:solar',...kinds.slice(1),'lds:pole','lds:arm_x','lds:etc_bend','lds:vms_truss','lds:vms_leg','lds:vms',...its,'lds:rail_base','lds:rail_signal','lds:box','lds:large_box'])
+for(const lang of ['zh_CN','en_US']){
+ const labels=fs.readFileSync('RP/texts/'+lang+'.lang','utf8').split(/\r?\n/).filter(s=>s.startsWith('tile.lds:'))
+ assert.equal(labels.length,34)
+ for(const id of catalog.groups[0].items)assert.equal(labels.filter(s=>s.startsWith('tile.'+id+'.name=LD Signal · XC-01 · ')).length,1)
+}
 for(const id of catalog.groups[0].items){
  const k=id.split(':')[1]
  const block=JSON.parse(fs.readFileSync('BP/blocks/'+k+'.json'))['minecraft:block']
  assert.equal(block.description.menu_category.group,catalog.groups[0].group_identifier.name)
  if(kinds.indexOf(id)>=12)continue
+ if(k==='etc_bend'||k==='vms_truss'||k==='vms_leg'){
+  const c=block.components,desc=block.description
+  assert(!c['minecraft:tick']&&!c['minecraft:light_emission'])
+  assert.equal(c['minecraft:material_instances']['*'].texture,'ld_gantry')
+  const pic=fs.readFileSync('RP/textures/blocks/ld_gantry.png')
+  assert.equal(pic[24],1);assert.equal(pic[25],3)
+  assert.equal(pic.readUInt32BE(pic.indexOf('PLTE')-4),3)
+  if(k==='vms_leg'){
+   assert(!desc.states&&!desc.traits&&!block.permutations)
+   const leg=JSON.parse(fs.readFileSync('RP/models/blocks/vms_leg.geo.json'))['minecraft:geometry'][0].bones[0].cubes
+   const seat=leg[0]
+   assert.equal(seat.origin[1]+seat.size[1],16)
+   assert.equal(seat.size[0],seat.size[2])
+   const bars=JSON.parse(fs.readFileSync('RP/models/blocks/vms_truss.geo.json'))['minecraft:geometry'][0].bones[0].cubes
+   const rails=bars.filter(b=>b.origin[1]===0&&b.size[0]===16)
+   assert.equal(rails.length,2)
+   for(const b of rails)assert(b.origin[2]>=seat.origin[2]&&b.origin[2]+b.size[2]<=-seat.origin[2])
+   assert(bars.every(b=>Math.abs(b.origin[2]+b.size[2]/2)+b.size[2]/2<8))
+   assert.equal(bars.filter(b=>b.rotation?.[1]).length,2)
+  }else if(k==='etc_bend'){
+   assert(!desc.states)
+   assert.deepEqual(desc.traits['minecraft:placement_direction'].enabled_states,['minecraft:cardinal_direction'])
+   assert.equal(block.permutations.length,3)
+  }else{
+   assert.deepEqual(desc.states,{'lds:ns':[false,true]})
+   assert(!desc.traits);assert(c['lds:align_arm'])
+   assert.equal(block.permutations.length,1)
+   const truss=JSON.parse(fs.readFileSync('RP/models/blocks/vms_truss.geo.json'))['minecraft:geometry'][0].bones[0].cubes
+   const bar=truss[1]
+   assert.equal(truss[0].origin[0],-8);assert.equal(truss[0].size[0],16)
+   const pin=JSON.parse(fs.readFileSync('RP/models/blocks/vms.geo.json'))['minecraft:geometry'][0].bones[0].cubes[1]
+   assert(pin.origin[2]+pin.size[2]>=16+bar.origin[2])
+   assert(bar.origin[1]<=8&&bar.origin[1]+bar.size[1]>=8)
+  }
+  continue
+ }
  if(k==='vms'){
   const model=JSON.parse(fs.readFileSync('RP/models/blocks/vms.geo.json'))['minecraft:geometry'][0]
   assert.deepEqual(model.bones[0].cubes[0].size,[16,16,2.5])
@@ -172,7 +213,7 @@ for(const id of catalog.groups[0].items){
   assert.equal(block.components['minecraft:selection_box'].origin[2],6)
  }
 }
-console.log('31 registered blocks, group, centered icons, pole mount depth verified')
+console.log('34 registered blocks, group, centered icons, pole mount depth verified')
 
 for(const id of kinds.slice(0,10)){
  const geo=JSON.parse(fs.readFileSync('RP/models/blocks/'+id.slice(4)+'.geo.json'))['minecraft:geometry'][0]
@@ -254,13 +295,30 @@ for(const k of ['box','large_box']){
  const block=JSON.parse(fs.readFileSync('BP/blocks/'+k+'.json'))['minecraft:block']
  assert.equal(block.components['minecraft:material_instances']['*'].texture,'ld_cabinet')
  const geo=JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry'][0]
+ if(k==='box'){
+  assert.deepEqual(block.description.states['lds:mounted'],[false,true])
+  assert(block.components['lds:mount_box']&&!block.components['minecraft:tick'])
+  const attached=JSON.parse(fs.readFileSync('RP/models/blocks/box.geo.json'))['minecraft:geometry'][1]
+  assert.equal(attached.description.identifier,block.permutations.at(-1).components['minecraft:geometry'].identifier)
+  const pieces=attached.bones[0].cubes
+  assert.equal(pieces.length,geo.bones[0].cubes.length+2)
+  for(const brace of pieces.slice(-2)){
+   assert(brace.origin[2]+brace.size[2]>=14&&brace.origin[2]<=pieces[0].origin[2]+pieces[0].size[2])
+   assert(brace.origin[1]>7.4||brace.origin[1]+brace.size[1]<6.24)
+  }
+  assert.equal(pieces.reduce((n,c)=>n+Object.keys(c.uv).length,0),75)
+ }else assert(!block.components['lds:mount_box']&&!block.description.states?.['lds:mounted'])
+ const plate=geo.bones[0].cubes.at(-1)
+ assert.deepEqual(plate.uv,{south:{uv:[82,169],uv_size:[172,86]}})
+ assert.deepEqual(plate.size,[2.25,1.125,.01])
+ assert(plate.origin[2]>geo.bones[0].cubes[0].size[2]/2)
  assert.equal(geo.description.texture_width,256)
  for(const cube of geo.bones[0].cubes)for(const f of Object.values(cube.uv))assert(f.uv.every((v,i)=>v>=0&&v+f.uv_size[i]<=256))
 }
 console.log('Cabinet texture coordinates verified; solar second in the same collapsible group')
 
 // Count model quads across all states, excluding inventory badges.
-const budgets={vms:11,its_camera:26,its_flash:15,its_dome:26,its_rsu:25,its_radar:15,its_lidar:25,ped_column:37,led_pole:6,led_arm:6,led_tile:1,road_stud:1,rail_base:130,rail_signal:200,round:245,left:245,through:245,right:245,uturn:245,bike:245,bike_left:245,solar:933,tram:254,ped:171,timer:157,screen:123,box:64,large_box:94,ped_button:32,pole:6,arm_x:18}
+const budgets={etc_bend:16,vms_truss:50,vms_leg:42,vms:11,its_camera:26,its_flash:15,its_dome:26,its_rsu:25,its_radar:15,its_lidar:25,ped_column:37,led_pole:6,led_arm:6,led_tile:1,road_stud:1,rail_base:130,rail_signal:200,round:245,left:245,through:245,right:245,uturn:245,bike:245,bike_left:245,solar:933,tram:254,ped:171,timer:157,screen:123,box:65,large_box:95,ped_button:32,pole:6,arm_x:18}
 let quads=0
 for(const [k,limit] of Object.entries(budgets)){
  const model=JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry'][0]

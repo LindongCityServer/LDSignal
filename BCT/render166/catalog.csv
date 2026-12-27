@@ -1,0 +1,35 @@
+﻿用途分类,产品系列,产品名称,方块 ID,PDF 页码
+控制与交互,XC-01,小型控制箱 · 48 格,lds:box,3
+控制与交互,XC-01,大型控制箱 · 72 格,lds:large_box,4
+控制与交互,XC-01,行人控制钮,lds:ped_button,5
+道路信号,XC-01,圆盘信号灯,lds:round,6
+道路信号,XC-01,左转箭头灯,lds:left,7
+道路信号,XC-01,直行箭头灯,lds:through,8
+道路信号,XC-01,右转箭头灯,lds:right,9
+道路信号,XC-01,掉头指示灯,lds:uturn,10
+道路信号,XC-01,非机动车信号灯,lds:bike,11
+道路信号,XC-01,左转非机动车信号灯,lds:bike_left,12
+道路信号,XC-01,人行横道信号灯,lds:ped,13
+道路信号,XC-01,立柱式行人信号灯,lds:ped_column,14
+道路信号,XC-01,太阳能红绿灯（四向三灯）,lds:solar,15
+信息显示,XC-01,独立倒计时器,lds:timer,16
+信息显示,XC-01,联动提示屏,lds:screen,17
+信息显示,XC-01,拼接式电子情报板,lds:vms,18
+轨道交通,XC-01,有轨电车专用信号灯,lds:tram,19
+轨道交通,XC-01,铁路道口信号机,lds:rail_signal,20
+轨道交通,XC-01,铁路道口灯杆,lds:rail_base,21
+路侧感知与通信,XC-01,电子警察抓拍机,lds:its_camera,22
+路侧感知与通信,XC-01,路口监控球机,lds:its_dome,23
+路侧感知与通信,XC-01,LED 补光灯,lds:its_flash,24
+路侧感知与通信,XC-01,激光雷达,lds:its_lidar,25
+路侧感知与通信,XC-01,毫米波雷达,lds:its_radar,26
+路侧感知与通信,XC-01,C-V2X 路侧单元,lds:its_rsu,27
+支撑与道面,XC-01,信号灯竖杆,lds:pole,28
+支撑与道面,XC-01,信号灯横臂,lds:arm_x,29
+支撑与道面,XC-01,LED 信号灯竖杆,lds:led_pole,30
+支撑与道面,XC-01,LED 信号灯横臂,lds:led_arm,31
+支撑与道面,XC-01,发光地砖,lds:led_tile,32
+支撑与道面,XC-01,发光道钉,lds:road_stud,33
+支撑与道面,XC-01,ETC 龙门架斜肩,lds:etc_bend,34
+支撑与道面,XC-01,情报板龙门架桁架,lds:vms_truss,35
+支撑与道面,XC-01,龙门架格构立柱,lds:vms_leg,36

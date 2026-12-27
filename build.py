@@ -9,11 +9,11 @@ def put(p,obj):
  p.parent.mkdir(exist_ok=True,parents=True)
  p.write_text(json.dumps(obj,ensure_ascii=False,separators=(',',':')),encoding='utf8')
 def uid(i):return 'ca36ea42-b162-44f5-8db0-e964c466a10'+str(i)
-v=[1,6,1]
+v=[1,6,6]
 def mod(i,t):return dict(uuid=uid(i),type=t,version=v)
 for pack in ('BP','RP'):
  bp=pack=='BP'
- m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.6.1',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
+ m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.6.6',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
  if bp:
   m['modules'].append(dict(mod(4,'script'),language='javascript',entry='scripts/main.js'))
   m['dependencies']=[dict(uuid=uid(0),version=v),dict(module_name='@minecraft/server',version='2.11.0'),dict(module_name='@minecraft/debug-utilities',version='1.0.0-beta'),dict(module_name='@minecraft/server-ui',version='2.4.0-beta')]
@@ -312,7 +312,15 @@ for kind,title in [('box','小型控制箱 · 48 格'),('large_box','大型控�
  comp={'minecraft:geometry':g,'minecraft:material_instances':mats,'minecraft:selection_box':box,'minecraft:collision_box':[box] if kind in ('box','large_box') else False,'minecraft:light_dampening':0}
  if kind not in ('box','large_box'):comp['minecraft:item_visual']={'geometry':{'identifier':geo+'_icon'},'material_instances':{'*':dict(mats['*'],texture='ld_signal_icons')}}
  perms=[dict(condition=D+" == '"+face+"'",components={'minecraft:transformation':dict(rotation=[0,a,0])}) for face,a in [('south',180),('west',90),('east',-90)]]
- put('BP/blocks/'+kind+'.json',{'format_version':'1.26.60','minecraft:block':dict(description=desc,components=comp,permutations=perms)})
+ rules=perms
+ if kind=='box':
+  desc['states']={'lds:mounted':[False,True]}
+  comp['lds:mount_box']={}
+  grip=dict(origin=[-5.9,0,.6],size=[11.8,16,7.4])
+  rules=perms+[dict(condition="q.block_state('lds:mounted')",components={
+   'minecraft:geometry':dict(identifier=geo+'_mounted'),
+   'minecraft:selection_box':grip,'minecraft:collision_box':[grip]})]
+ put('BP/blocks/'+kind+'.json',{'format_version':'1.26.60','minecraft:block':dict(description=desc,components=comp,permutations=rules)})
 from solar import solar
 solar(put,sprites,icons,blocks,names)
 from hardware import hardware
@@ -329,14 +337,19 @@ from vms import vms
 vms(root,put,blocks,names,perms,terrain)
 from roadside import roadside,equipment
 equipment(root,put,blocks,names,perms,terrain)
+from gantry import gantries,parts as gantry_parts
+gantries(root,put,blocks,names,terrain,perms)
 put('RP/textures/terrain_texture.json',terrain)
-items=['lds:'+k for k in ['round','solar','left','through','right','uturn','ped','timer','bike','bike_left','screen','ped_button','tram',*devices,'ped_column','pole','arm_x','vms',*roadside,'rail_base','rail_signal','box','large_box']]
+items=['lds:'+k for k in ['round','solar','left','through','right','uturn','ped','timer','bike','bike_left','screen','ped_button','tram',*devices,'ped_column','pole','arm_x',*gantry_parts,'vms',*roadside,'rail_base','rail_signal','box','large_box']]
 group=dict(group_identifier=dict(icon=items[0],name='lds:signals'),items=items)
 put('BP/item_catalog/crafting_item_catalog.json',{'format_version':'1.21.60','minecraft:crafting_items_catalog':{'categories':[dict(category_name='construction',groups=[group])]}})
-names.append('lds:signals=LD Signal · 交通信号灯')
+names=[line.replace('=LD Signal · ','=LD Signal · XC-01 · ',1) if line.startswith('tile.lds:') else line for line in names]
+names.append('lds:signals=LD Signal · XC-01 交通信号灯')
 put('RP/blocks.json',blocks)
 put('RP/texts/languages.json',['zh_CN','en_US'])
 for lang in ('zh_CN','en_US'):(root/'RP/texts'/(lang+'.lang')).write_text('\n'.join(names)+'\n',encoding='utf8')
+from bct import brand
+brand(root)
 with zipfile.ZipFile(root/'LD-Signal.mcaddon','w',8) as out:
  for pack in ('BP','RP'):
   buf=io.BytesIO()

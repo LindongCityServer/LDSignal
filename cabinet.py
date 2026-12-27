@@ -22,11 +22,6 @@ def cabinet_texture(root):
   for s,c in [(12,1),(10,11)]:
    d.polygon([(x,y-s),(x-s,y+s-2),(x+s,y+s-2)],fill=c)
   d.polygon([(x+1,y-6),(x-4,y+2),(x,y+2),(x-2,y+7),(x+4,y-1),(x,y-1)],fill=0)
- def plaque(x,y,model):
-  frame(x,y,50,17,0,3,8)
-  r(x+2,y+2,46,13,15)
-  d.text((x+5,y+2),'LD '+model,font=ImageFont.truetype('C:/Windows/Fonts/consolab.ttf',12),fill=9)
-  r(x+44,y+4,2,9,14)
  for big,x,w in [(False,4,94),(True,105,146)]:
   y=4;W=w//2 if big else w
   for k in range(2 if big else 1):
@@ -36,7 +31,6 @@ def cabinet_texture(root):
    for j in range(5):r(X+4,y+4+j,W-8,1,4 if j<2 else 5)
    cx=X+W//2
    if k==0:
-    plaque(cx-25,y+17,'72' if big else '48')
     frame(cx-21,y+40,42,14,2,4,8)
     r(cx-19,y+42,38,10,1)
     for i,col in enumerate([12,11,13]):

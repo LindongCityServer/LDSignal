@@ -5,6 +5,16 @@ import {solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,
 
 // One item, two axes. Set orientation before placement, with no later updates.
 system.beforeEvents.startup.subscribe(({blockComponentRegistry})=>{
+ blockComponentRegistry.registerCustomComponent('lds:mount_box',{
+  beforeOnPlayerPlace(event){
+   const f=directions.indexOf(String(event.face).toLowerCase())
+   if(f<0)return
+   const [x,z]=normals[f],b=event.block,p=b.location
+   const id=b.dimension.getBlock({x:p.x-x,y:p.y,z:p.z-z})?.typeId
+   if(id!=='lds:pole'&&id!=='lds:led_pole'&&id!=='lds:vms_leg')return
+   event.permutationToPlace=event.permutationToPlace.withState('minecraft:cardinal_direction',directions[f]).withState('lds:mounted',true)
+  }
+ })
  blockComponentRegistry.registerCustomComponent('lds:align_vms',{
   beforeOnPlayerPlace(event){
    const f=directions.indexOf(String(event.face).toLowerCase())
@@ -12,7 +22,7 @@ system.beforeEvents.startup.subscribe(({blockComponentRegistry})=>{
    const b=event.block,p=b.location
    const support=b.dimension.getBlock({x:p.x-x,y:p.y+(f<0?(event.face==='Up'?-1:1):0),z:p.z-z})
    const dir=support?.typeId===vmType?support.permutation.getState(vmDir):
-    f>=0&&isPole(support?.typeId??'')?directions[f]:undefined
+    f>=0&&(support?.typeId==='lds:vms_truss'||support?.typeId==='lds:arm_x'||isPole(support?.typeId??''))?directions[f]:undefined
    if(dir)event.permutationToPlace=event.permutationToPlace.withState(vmDir,dir)
   }
  })
@@ -64,6 +74,7 @@ let cursor=0,lastHalf=-1
 const half=()=>Math.floor(system.currentTick/10)
 function activate(c){
   if(live.has(c))return
+  scannedView=-1
   live.add(c);lane(c).add(c)
   ensureTimer()
 }
@@ -83,6 +94,7 @@ function ensureTimer(){
   },1)
 }
 function sleep(c){
+  scannedView=-1
  boundary.delete(c)
  for(const [e,j] of extras)if(j.c===c)cancelDigit(e)
   clearLED(c.p)
@@ -142,6 +154,7 @@ const key=(d,p)=>d.id+':'+p.x+','+p.y+','+p.z
 const cell=(d,x,z)=>d.id+':'+x+','+z
 const dist=(p,q)=>(p.x-q.x)**2+(p.y-q.y)**2+(p.z-q.z)**2
 function register(c){
+  scannedView=-1
   const {d,p}=c
   c.id=key(d,p)
   c.cell=cell(d,Math.floor(p.x/128),Math.floor(p.z/128))
@@ -198,6 +211,7 @@ function readPage(id){
  return JSON.parse(world.getDynamicProperty(id)||'[[],{}]')
 }
 function persist(c,remove=false){
+  scannedView=-1
  const id=section(c.d,c.p),k=slot(c.p)
  const [templates,rows]=readPage(id)
  if(remove)delete rows[k]
@@ -231,19 +245,22 @@ function sharedPlan(pattern){
  }
  return plan
 }
-// A single plain layout, scoped to the current refresh. Never retain a
-// dimension, binding, viewer, last aspect or permutation in the template.
+// At most four relative layouts per refresh. Do not share live device state.
 let batchLayout
 function readDevices(p,code,r){
- if(!batchLayout||!code||code.length>7*64||code.length%7||'#!?~'.includes(code[0]))return unpack(p,code,r)
- if(batchLayout.code!==code||batchLayout.r!==r){
-  batchLayout={code,r,items:unpack({x:0,y:0,z:0},code,r)}
+ if(!batchLayout||!code||code.length>513||code[0]==='#'||code[0]==='~')return unpack(p,code,r)
+ let items
+ for(const entry of batchLayout)if(entry.r===r&&entry.code===code){items=entry.items;break}
+ if(!items){
+  if(batchLayout.length>=4)return unpack(p,code,r)
+  items=unpack({x:0,y:0,z:0},code,r)
+  batchLayout.push({code,r,items})
  }
- const items=batchLayout.items,list=new Array(items.length)
+ const list=new Array(items.length)
  for(let i=0;i<items.length;i++){
   const a=items[i]
   list[i]={x:p.x+a.x,y:p.y+a.y,z:p.z+a.z,kind:a.kind,pole:a.pole,group:a.group,show:a.show,
-   face:undefined,last:-1,retry:false}
+   single:a.single,face:undefined,last:-1,retry:false,led:undefined,timerFilter:undefined}
  }
  return list
 }
@@ -289,6 +306,7 @@ function expand(id,d,p,r){
   }
 }
 function nearby(d,p,r){
+  if(!batchLayout)scannedView=-1
   const x=Math.floor(p.x/128),z=Math.floor(p.z/128)
   for(let i=x-1;i<=x+1;i++)for(let j=z-1;j<=z+1;j++){
     const set=cells.get(cell(d,i,j))
@@ -462,9 +480,12 @@ function paint(d,e,n){
   const original=b.permutation
   e.face=directions.indexOf(original.getState('minecraft:cardinal_direction'))
   let a=original
-  const [s,t,u]=e.kind===16?[Math.floor(n/160),Math.floor(n%160/10),n%10]:e.kind===5||e.kind===11?[n]:encoding[n]
+  const simple=e.kind===5||e.kind===11
+  const state=simple?null:encoding[n]
+  const s=simple?n:e.kind===16?Math.floor(n/160):state[0]
   if(a.getState('lds:s')!==s)a=a.withState('lds:s',s)
-  if(e.kind!==5&&e.kind!==11){
+  if(!simple){
+   const t=e.kind===16?Math.floor(n%160/10):state[1],u=e.kind===16?n%10:state[2]
    if(a.getState('lds:t')!==t)a=a.withState('lds:t',t)
    if(a.getState('lds:u')!==u)a=a.withState('lds:u',u)
   }
@@ -490,19 +511,21 @@ const encoding=Array.from({length:328},(_,i)=>states(i))
 // One retained shape per visible lens or complete number. Only changes are sent.
 let viewers=[],ledWarning=false
 const ledHosts=new Set()
-// Consecutive heads usually share a tile. Preserve viewer order and
-// perform the exact distance and angle tests after this conservative filter.
-const localView=[]
-let tileDimension,tileX,tileZ,tileView
+// Bounded tile cache for interleaved cabinets. Refill lazily after movement.
+// Bucket entries hold viewer records, never copies of player locations.
+const tiles=new Array(64)
+let viewRevision=0,tileRevision=0
 function viewerCandidates(d,p){
  if(viewers.length<4)return viewers
- const x=p.x>>5,z=p.z>>5
- if(tileDimension===d.id&&tileX===x&&tileZ===z)return tileView
- tileDimension=d.id;tileX=x;tileZ=z
- const cx=x*32+16,cz=z*32+16
- localView.length=0
- for(const v of viewers)if(v.d===d.id&&Math.abs(v.p.x-cx)<=64&&Math.abs(v.p.z-cz)<=64)localView.push(v)
- return tileView=localView.length===viewers.length?viewers:localView
+ const x=p.x>>7,z=p.z>>7,index=(x+z*31)&63
+ const tile=tiles[index]??={list:[]}
+ if(tile.rev===tileRevision&&tile.x===x&&tile.z===z&&tile.d===d.id)return tile.list
+ tile.rev=tileRevision;tile.x=x;tile.z=z;tile.d=d.id
+ // A 128-block tile plus the 48-block lens radius and half a viewer chunk.
+ const cx=x*128+64,cz=z*128+64,list=tile.list
+ list.length=0
+ for(const v of viewers)if(v.d===d.id&&Math.abs((v.p.x>>4)*16+8-cx)<=120&&Math.abs((v.p.z>>4)*16+8-cz)<=120)list.push(v)
+ return list
 }
 function nearLED(d,p,r=48){
  const list=r<=48?viewerCandidates(d,p):viewers
@@ -513,14 +536,16 @@ function nearLED(d,p,r=48){
  return false
 }
 function dropLED(host,k){
- const part=host[k]
+ const slot=host.faces?k:k===0?'lamp':'number'
+ const part=host[slot]
  if(!part)return
  try{part.text.remove()}catch{try{debugDrawer.removeShape(part.text)}catch{}}
- host[k]=undefined
+ host[slot]=undefined
 }
 // Only first creation of a redundant countdown, never the physical signal.
 const extras=new Map(),cost={wake:0,index:0,phase:0,paint:0,text:0,view:0,drop:0,cancel:0,retry:0,age:0,stale:0,error:'无'}
 function cancelDigit(e){
+ if(!extras.size)return
  const job=extras.get(e)
  if(!job)return
  extras.delete(e)
@@ -582,17 +607,18 @@ function drainDigits(){
    if(previous!==h.digits)audienceDirty=true
    if(!h.digits.length){cost.cancel++;h.retryDigit=true;continue}
    drawLED(h,e,n,true)
-   if(h[1]&&(e.led!==h||h.value!==n||c.rev!==gen||c.mode!==mode)){
+   if(h.number&&(e.led!==h||h.value!==n||c.rev!==gen||c.mode!==mode)){
     cost.stale++;dropLED(h,1);h.retryDigit=true
    }
   }catch(err){h.retryDigit=true;cost.error=String(err)}
  }
 }
 function clearLED(e){
- cancelDigit(e)
+ if(extras.size)cancelDigit(e)
  const host=e.led
  if(!host)return
- for(let i=0;i<host.length;i++)dropLED(host,i)
+ if(host.faces){for(let i=0;i<host.length;i++)dropLED(host,i)}
+ else{dropLED(host,0);dropLED(host,1)}
  e.led=undefined;ledHosts.delete(e)
 }
 const nobody=[]
@@ -609,19 +635,20 @@ function syncFace(d,e,host,face,solar){
  else host.audience=list
  const start=slot*3,end=start+(solar?3:2)
  for(let k=start;k<end;k++){
-  if(!host[k])continue
+  const part=solar?host[k]:k===0?host.lamp:host.number
+  if(!part)continue
   const digit=small&&k===1
   const target=digit?host.digits:list
   if(target===(digit?oldDigits:prev))continue
   if(!target.length)dropLED(host,k)
-  else host[k].text.visibleTo=target
+  else part.text.visibleTo=target
  }
  return (!prev?.length&&list.length>0)||(small&&!oldDigits?.length&&host.digits.length>0)
 }
 function makeHost(d,e,solar){
- const host=[]
- host.d=d;host.type=solar?solarId:kinds[e.kind]
- if(solar)host.faces=[]
+ const host=solar?[]:{d,type:kinds[e.kind],face:undefined,box:undefined,value:undefined,
+  audience:undefined,digits:undefined,retryDigit:false,lamp:undefined,number:undefined}
+ if(solar){host.d=d;host.type=solarId;host.faces=[]}
  e.led=host;ledHosts.add(e)
  return host
 }
@@ -669,6 +696,12 @@ function audience(d,e,face,depth,range,prev,small,current){
    if(front<.55*side||rise>.56*front||rise < -1.1*front)continue
    if(panel&&blockedPanel(d,e,v,x,z,depth))continue
   }else if(!panel&&front<.18*side)continue
+  // Shared immutable-by-convention audience for an isolated viewer.
+  if(!current&&list.length===1){
+   const only=v.only??=[v.player]
+   if(small)small.digits=r2<=576||r2<=676&&old?.includes(v.player)?only:nobody
+   return only
+  }
   // Enter at 24 blocks, exit at 26. Reuse the face's distance calculation.
   if(small&&(r2<=576||(r2<=676&&old?.includes(v.player)))){
    if(!digits&&old?.[j]!==v.player)digits=old?old.slice(0,j):[]
@@ -685,19 +718,23 @@ function audience(d,e,face,depth,range,prev,small,current){
  return next??prev.slice(0,i)
 }
 function refreshFaces(players,force=false){
- let changed=force||audienceDirty||players.length!==viewers.length
+ let regroup=players.length!==viewers.length
+ let changed=force||audienceDirty||regroup
  audienceDirty=false
  for(let i=0;i<players.length;i++){
   const player=players[i],p=player.location,d=player.dimension.id,v=viewers[i]
   let eye=p,rtx=false
   try{rtx=player.graphicsMode==='RayTraced';if(rtx)eye=player.getHeadLocation?.()??p}catch{}
   if(v&&v.player===player&&v.d===d&&v.p.x===p.x&&v.p.z===p.z&&v.p.y===p.y&&v.eye.y===eye.y&&v.rtx===rtx)continue
-  if(v){v.player=player;v.p=p;v.d=d;v.eye=eye;v.rtx=rtx}
+  if(!v||v.d!==d||(v.p.x>>4)!==(p.x>>4)||(v.p.z>>4)!==(p.z>>4))regroup=true
+  if(v){if(v.player!==player)v.only=undefined;v.player=player;v.p=p;v.d=d;v.eye=eye;v.rtx=rtx}
   else viewers[i]={player,p,d,eye,rtx}
   changed=true
  }
  if(!changed)return
- tileDimension=undefined;localView.length=0
+ viewRevision++
+ if(regroup)tileRevision++
+ if(players.length<viewers.length)tiles.fill(undefined)
  viewers.length=players.length
  for(const e of ledHosts){
   const host=e.led
@@ -718,7 +755,7 @@ function updateViewers(players){
   let keep=false
   try{keep=nearLED(host.d,e,host.faces?32:48)&&host.d.getBlock(e)?.typeId===host.type}catch{}
   if(!keep)clearLED(e)
-  else if(host.retryDigit&&host.digits?.length&&!host[1]&&host.box?.list?.includes(e))drawLED(host,e,host.value)
+  else if(host.retryDigit&&host.digits?.length&&!host.number&&host.box?.list?.includes(e))drawLED(host,e,host.value)
  }
 }
 // EA/EB glyphs occupy 246 px at scale 2.1 with a 135 px/block projection.
@@ -727,7 +764,8 @@ const ledScale=135*2.1/246
 function glyph(host,e,slot,face,h,code,width,solar=false){
  const d=host.d,scale=width*ledScale
  if(!code){dropLED(host,slot);return}
- const prev=host[slot]
+ const field=solar?slot:slot===0?'lamp':'number'
+ const prev=host[field]
  if(prev&&prev.face===face&&prev.h===h&&prev.scale===scale){
   if(prev.code!==code){prev.text.setText(String.fromCharCode(code));prev.code=code}
   return
@@ -748,7 +786,7 @@ function glyph(host,e,slot,face,h,code,width,solar=false){
  text.defaultVisibleToAll=false
  text.visibleTo=solar?host.faces[face]:slot===1?(host.digits??host.audience):host.audience
  debugDrawer.addShape(text,d)
- host[slot]=part
+ host[field]=part
 }
 function ledError(e,err){
  cost.error=String(err)
@@ -786,7 +824,7 @@ function drawLED(host,e,n,ready=false){
   const num=n>=325?n-324:n>=322?n-321:n>=319?0:n>=160?n-159:n
   const base=color===1?0xeaa0:color===2?0xeb00:0xea00
   if(e.kind!==6)glyph(host,e,0,e.face,(1-color)*.5859375,n<=321?0xeab0+3*e.kind+color:0,.525)
-  if(!ready&&host.box&&e.kind!==6&&host.digits.length&&num&&!host[1])return queueDigit(e,host,n)
+  if(!ready&&host.box&&e.kind!==6&&host.digits.length&&num&&!host.number)return queueDigit(e,host,n)
   cancelDigit(e);host.retryDigit=false
   if(e.kind===6||host.digits.length)glyph(host,e,1,e.face,0,num?base+num:0,e.kind===6?1.2458:.5355)
 }
@@ -1305,7 +1343,11 @@ async function vmPanel(p,b){
  await f.show()
 }
 
-let epoch=0
+let epoch=0,scannedView=-1
+function retryDevices(c){
+ for(const e of c.list)e.retry=false
+ c.retry=false;c.dirty=true
+}
 function refresh(){
   if(screens.size){
    checkScreens()
@@ -1321,9 +1363,14 @@ function refresh(){
   const stamp4=profileUntil>=0?Date.now():0;updateViewers(players);if(stamp4)cost.view+=Date.now()-stamp4
   if(vmCells.size)vmRefresh(level)
   if(!cells.size&&!live.size)return
+  // No spatial changes. Keep validation and retries on their normal cadence.
+  if(scannedView===viewRevision){
+   for(const c of live)if(c.retry)retryDevices(c)
+   return
+  }
   epoch++
   const stamp5=profileUntil>=0?Date.now():0;
-  batchLayout={}
+  batchLayout=[]
   try{for(const v of viewers)nearby(v.player.dimension,v.p,128)}
   finally{batchLayout=undefined}
   if(stamp5)cost.index+=Date.now()-stamp5
@@ -1348,11 +1395,9 @@ function refresh(){
       if(screens.size||ledHosts.size)for(const e of c.list)clearText(e)
       c.list=null;c.plan=null;c.frames=null;if(c.call)c.call=null
       sleep(c)
-    }else if(c.retry){
-      for(const e of c.list)e.retry=false
-      c.retry=false;c.dirty=true
-    }
+    }else if(c.retry)retryDevices(c)
   }
+  scannedView=viewRevision
 }
 let timer,scan,indexed=false
 function index(){
@@ -1381,6 +1426,7 @@ function index(){
   indexed=true
 }
 function halt(){
+  scannedView=-1
  boundary.clear();lastHalf=-1
   extras.clear()
   if(fillTask!==undefined)system.clearRun(fillTask)
@@ -1389,7 +1435,7 @@ function halt(){
   signLinks.clear();timingCopies.clear();waveStarts.clear()
   vmJobs.clear();vmCells.clear();vmLive.clear()
   playing.clear()
-  tileDimension=undefined;tileView=undefined;localView.length=0
+  tiles.fill(undefined)
   viewers=[]
   for(const e of ledHosts.keys())clearLED(e)
   for(const e of screens.keys())clearText(e)

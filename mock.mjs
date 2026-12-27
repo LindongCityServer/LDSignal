@@ -347,14 +347,26 @@ destroy(2);assert.equal(signal(1),2)
 for(let i=0;i<3;i++)for(const n of [318,160,322,324])assert.equal(lib.visual(n,11,true,1,false,i),3+i)
 console.log('Button demand, sharing, DDUI, full green, default restoration and tram sequence OK')
 
+let mountBox
 let arm
 let flash
-events.startup({blockComponentRegistry:{registerCustomComponent(id,obj){if(id==='lds:rail_flash')flash=obj;if(id==='lds:align_arm')arm=obj}}})
+events.startup({blockComponentRegistry:{registerCustomComponent(id,obj){if(id==='lds:rail_flash')flash=obj;if(id==='lds:align_arm')arm=obj;if(id==='lds:mount_box')mountBox=obj}}})
 for(const [face,x,z,ns] of [['North',1,0,true],['South',1,0,true],['East',0,1,false],['West',0,1,false],['Up',0,1,true],['Down',1,0,false]]){
  const ev={face,player:{getViewDirection:()=>({x,z})},permutationToPlace:perm({'lds:ns':false})}
  arm.beforeOnPlayerPlace(ev)
  assert.equal(ev.permutationToPlace.getState('lds:ns'),ns)
 }
+for(const typeId of ['lds:pole','lds:led_pole','lds:vms_leg','lds:arm_x','minecraft:stone']){
+ for(const [face,x,z] of [['North',0,-1],['West',-1,0],['South',0,1],['East',1,0],['Up',0,0],['Down',0,0]]){
+  const dim={getBlock(p){assert(x||z);assert.deepEqual(p,{x:3,y:7,z:8});return {typeId}}}
+  const ev={face,block:{location:{x:3+x,y:7,z:8+z},dimension:dim},permutationToPlace:perm({'lds:mounted':false,'minecraft:cardinal_direction':'west'})}
+  mountBox.beforeOnPlayerPlace(ev)
+  const attached=!!(x||z)&&['lds:pole','lds:led_pole','lds:vms_leg'].includes(typeId)
+  assert.equal(ev.permutationToPlace.getState('lds:mounted'),attached)
+  assert.equal(ev.permutationToPlace.getState('minecraft:cardinal_direction'),attached?face.toLowerCase():'west')
+ }
+}
+console.log('XC-01 cabinet: 30 mounting and ground placement cases passed')
 console.log('Single arm item, six placement faces and two axes OK')
 
 {
@@ -719,6 +731,13 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  api=boot()
  let align
  events.startup({blockComponentRegistry:{registerCustomComponent(k,c){if(k==='lds:align_vms')align=c}}})
+ for(const mountType of ['lds:vms_truss','lds:arm_x'])for(const [side,dx,dz] of [['North',0,-1],['South',0,1],['East',1,0],['West',-1,0]]){
+  const dim={getBlock(pos){assert.deepEqual(pos,{x:0,y:6,z:0});return {typeId:mountType}}}
+  const mount={block:{dimension:dim,location:{x:dx,y:6,z:dz}},face:side,permutationToPlace:perm({[direction]:'unset'})}
+  align.beforeOnPlayerPlace(mount)
+  assert.equal(mount.permutationToPlace.getState(direction),side.toLowerCase())
+ }
+ console.log('Truss VMS attachment on four faces passed')
  for(let x=-5;x<=4;x++)for(let y=3;y<=4;y++)add(x,y)
  const mid=d.getBlock({x:0,y:3,z:0})
  const ev={block:{dimension:d,location:{x:0,y:5,z:0}},face:'Up',permutationToPlace:perm({[direction]:'west'})}
