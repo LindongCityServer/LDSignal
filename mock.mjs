@@ -951,6 +951,29 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  fields[0].v=0;assert(fields[7].visible.v&&fields[1].v==='这么近那么美')
  fields[5].v=false;action('保存整屏')
  assert.deepEqual(lines(),['§c这么近那么美','§c周末到江北'])
+ await edit(banner);action('智能模板与轮播')
+ fields[1].v=true
+ for(let j=0;j<10;j++){
+  action('添加模板')
+  fields[2].v=j===1?7:0
+  fields[1].v=String(2+j)
+  action('确定并回到列表')
+ }
+ assert(!Object.keys(buttons).some(k=>k.startsWith('添加模板')))
+ action('2　');action('保存并上移')
+ action('保存并应用')
+ const data=JSON.parse([...records.values()][0])
+ assert.equal(data.guide.items.length,10);assert.equal(data.guide.items[0].type,7)
+ assert.equal(data.guide.auto,true)
+ await edit(banner);action('智能模板与轮播')
+ fields[1].v=false;fields[2].v=1;action('保存并应用')
+ assert.equal(shapes.size,4)
+ await edit(banner);action('设置道路路况')
+ fields[0].v='中路';fields[1].v=3;fields[2].v='18';action('保存路况')
+ assert.equal(JSON.parse(records.get('ldroad1:中路')).minutes,18)
+ records.delete('ldroad1:中路')
+ console.log('PASS board entry: ten slots, reorder, toggle, manual road')
+
  await edit(banner);action('清空整屏')
  for(let mode=0;mode<=6;mode++){
   const plan=api.fullPlan([['甲乙丙丁戊','己庚辛壬癸'],['','末']],mode,1,0,true,3)
@@ -1003,9 +1026,8 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  let reads=0
  d.getBlock=p=>{reads++;return blocks.get(lookup(p))}
  near=true;system.currentTick=0;api=boot()
- assert.equal(shapes.size,200*observers.length);assert.equal(api.playing.size,100)
- const before=new Set(shapes)
- assert.equal(reads,200)
+ assert.equal(shapes.size,32*observers.length);assert.equal(api.playing.size,16)
+ assert.equal(reads,32)
  const batch=()=>{
   writes=0
   for(let i=0;i<42;i++){
@@ -1013,7 +1035,10 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
   }
   assert.equal(writes,2000)
  }
- batch();day=12500;timers[60]();batch()
+ batch()
+ assert.equal(shapes.size,200*observers.length);assert.equal(api.playing.size,100)
+ const before=new Set(shapes)
+ day=12500;timers[60]();batch()
  assert([...blocks.values()].every(b=>b.permutation.getState('lds:glow')===7))
  day=23500;timers[60]();batch()
  assert([...blocks.values()].every(b=>b.permutation.getState('lds:glow')===1))
@@ -1030,7 +1055,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  for(const o of observers)o.location={x:0,y:4,z:2000}
  timers[60]();assert(!timers[1])
  for(const o of observers)o.location={x:0,y:4,z:10}
- reads=writes=0;timers[60]();timers[1]()
+ reads=writes=0;timers[60]();for(let j=0;j<6;j++)timers[1]()
  assert.equal(reads,200);assert.equal(writes,0)
  console.log('Same-day re-entry: 2 chunk checks per 20-tile board, no repaint')
  day=12500;timers[60]();timers[1]();assert.equal(writes,48)

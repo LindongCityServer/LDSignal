@@ -396,3 +396,49 @@ export function marqueePlan(pages,mode,speed,hold,loop,w,h,full){
  if(!parts.length)return null
  return {parts,height:1,width,period:[15,10,5][speed],hold:hold*20,loop,mode,count:parts.reduce((n,p)=>n+p.count,0)}
 }
+
+// VMS 1.8. No location or player data in the road feed.
+export const roadLevels=['暂无数据','畅通','缓行','拥堵','严重拥堵','封闭']
+export const boardTypes=['车道控制','路况列表','路网示意','目的地时间','绕行推荐','信号倒计时','绿波建议','公交专用道','天气限速','自定义分区','固定或滚动文字','逐行翻页','限速＋提示','事件提示']
+export const laneMarks=['↓ 通行','× 关闭','↙ 向左','↘ 向右','↓ 谨慎','BUS 公交','空白']
+export const incidents=['正常','交通管制','道路封闭','前方事故','前方施工','大型活动','行人过街','夜间提示']
+export function cleanLabel(s,max=24){
+ if(typeof s!=='string'||s.length>max||/[§\x00-\x1f]/.test(s))throw Error('文字请控制在 '+max+' 字内，不含格式符。')
+ return s.trim()
+}
+export function roadData(r){
+ const id=cleanLabel(r.id,16)
+ if(!id||!Number.isInteger(r.level)||!roadLevels[r.level]||!Number.isInteger(r.minutes)||r.minutes<0||r.minutes>999||!Number.isInteger(r.meters)||r.meters<0||r.meters>99999)throw Error('请检查道路名、路况、分钟和米数。')
+ return {id,level:r.level,minutes:r.minutes,meters:r.meters}
+}
+export function clockMinute(s){
+ if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(s))throw Error('时间请用 07:00 这样的格式。')
+ return Number(s.slice(0,2))*60+Number(s.slice(3))
+}
+export function timeRanges(s){
+ if(!s)return []
+ const parts=s.split(/[,，]/)
+ if(parts.length>4)throw Error('最多 4 个时间段。')
+ return parts.map(pair=>{
+  const times=pair.trim().split('-').map(clockMinute)
+  if(times.length!==2||times[0]===times[1])throw Error('请填写不同的开始和结束时间。')
+  return times
+ })
+}
+export function timeOn(ranges,minute,day,weekdays=false){
+ const ok=d=>!weekdays||d>=1&&d<=5
+ return ranges.length?ranges.some(([a,b])=>a<b?ok(day)&&minute>=a&&minute<b:minute>=a?ok(day):minute<b&&ok((day+6)%7)):ok(day)
+}
+export function routeAdvice(roads){
+ let best
+ for(const r of roads)if(r.level>0&&r.level<5&&r.minutes&&(!best||r.minutes<best.minutes))best=r
+ return best?'建议走'+best.id+'　约'+best.minutes+'分钟':'暂无可用路线'
+}
+export function signalLabel(c,g){
+ if(!c?.frames)return '信号不可用'
+ const n=c.frames[g],aspect=visual(n,9,true)
+ if(!aspect)return '信号不可用'
+ const sec=n<=159?n:n>=160&&n<=318?n-159:n>=322&&n<=324?n-321:0
+ const waiting=c.call&&(c.call.mask&(1<<g))&&!(c.call.walk&(1<<g))
+ return waiting?'行人等待':['','前方红灯','前方黄灯','前方绿灯'][aspect]+(sec&&!c.plan?.smart&&!c.mode?' '+sec+'秒':'')
+}

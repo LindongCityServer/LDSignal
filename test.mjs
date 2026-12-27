@@ -506,3 +506,22 @@ console.log('Timer filters, final-nine option and pedestrian column states passe
  assert.throws(()=>waveOffset(source,pattern,0,-1,40))
  console.log('Junctions: T rotation, conflict and binding checks, green arrivals over five intersections and both axes passed')
 }
+
+// VMS 1.8. Road values are manually supplied, never inferred from nearby players.
+{
+ const r=(id,level,minutes)=>lib.roadData({id,level,minutes,meters:800})
+ const a=r('甲',1,6),b=r('乙',3,5),closed=r('丙',5,1)
+ assert.equal(lib.routeAdvice([a,b,closed]),'建议走乙　约5分钟')
+ assert.equal(lib.routeAdvice([closed,r('丁',0,1),r('戊',1,0)]),'暂无可用路线')
+ for(const bad of [()=>r('§a路',1,2),()=>r('甲',6,1),()=>r('乙',3,-1),()=>lib.timeRanges('25:00-09:00')])assert.throws(bad)
+ const ranges=lib.timeRanges('07:00-09:00,17:00-19:00')
+ assert(lib.timeOn(ranges,420,1,true));assert(!lib.timeOn(ranges,540,1,true))
+ assert(!lib.timeOn(ranges,420,6,true));assert(lib.timeOn(ranges,1020,2,true))
+ const night=lib.timeRanges('22:00-06:00')
+ assert(lib.timeOn(night,180,6,true));assert(!lib.timeOn(night,180,1,true))
+ for(const [code,expected] of [[0,'信号不可用'],[28,'前方红灯 28秒'],[319,'前方红灯'],[320,'前方黄灯'],[163,'前方绿灯 4秒'],[323,'前方绿灯 2秒']]){
+  assert.equal(lib.signalLabel({frames:[code]},0),expected)
+  assert(!lib.signalLabel({frames:[code],plan:{smart:true}},0).includes('秒'))
+ }
+ console.log('PASS manual roads, unknown and closed, business days, midnight, signal and demand')
+}

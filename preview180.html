@@ -1,0 +1,68 @@
+<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>临东 · 情报板试排台</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;background:#eff1ed;color:#182b2c;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;max-width:1300px;padding:0 4% 40px}
+header,nav,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}header{padding:22px 0;border-bottom:1px solid #c7d1cd}b{letter-spacing:.05em}small,footer{color:#526863;font-size:13px}i{background:#085649;color:white;font:bold 16px monospace;padding:6px 9px;border-radius:4px;margin-right:10px}h1{font-size:clamp(25px,4vw,36px);margin:26px 0 16px;letter-spacing:-.04em}h2{font-size:17px;margin:0 0 14px}
+section{background:#193636;border-radius:13px;padding:18px 3% 0;color:#e2eee9;overflow:hidden}section small{color:#bbd0c7}#board{height:22cqw;max-height:240px;background:radial-gradient(#182120 1px,transparent 1.3px) 0 0 / 5px 5px,#080e0e;border:6px solid #344448;box-shadow:0 0 0 2px #060d10,0 10px 20px #0005;margin:24px auto 0;display:flex;justify-content:space-evenly;align-items:center;font-weight:700;color:#ffb73a;font-size:clamp(14px,4vw,52px);white-space:nowrap;overflow:hidden}
+#board span{text-shadow:0 0 10px currentColor}#board .limit{border:.14em solid #ff3936;border-radius:50%;width:2.2em;height:2.2em;display:grid;place-items:center;color:white;font:700 1.14em monospace;text-shadow:none}
+.legs{margin:auto;width:84%;border-inline:12px solid #859493;height:32px}nav{justify-content:flex-start;margin:20px 0;gap:6px}button,input,select{font:inherit;border:1px solid #ccd4d0;background:white;border-radius:7px;padding:10px;color:inherit;min-height:44px}button,select{cursor:pointer}button:hover{border-color:#147465}button.active{background:#075849;color:white}article{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}aside{background:#fff;padding:21px;border-radius:12px}label{display:block;font-size:14px;margin:10px 0}input,select{width:100%;margin-top:5px}input[type=checkbox]{accent-color:#086958;width:21px;vertical-align:middle;margin:0 8px 0 0;min-height:22px}.row label{flex:1}footer{padding:18px 0}svg{width:95%;height:96%}#play{background:transparent;color:white;border-color:#54746f;min-height:36px;padding:5px 12px} @media(max-width:700px){article{grid-template-columns:1fr}section{padding-top:10px}nav{flex-wrap:nowrap;overflow:auto}button{white-space:nowrap}#board{margin-top:12px}.legs{height:18px;border-width:6px}aside{padding:16px}}
+</style>
+<header><b><i>LD</i> SIGNAL　/　临东交通</b><small>1.8.0　·　离线交互样稿</small></header>
+<h1>电子情报板试排台</h1>
+<section><div class=row><small id=caption></small><button id=play>暂停播放</button></div><div id=board></div><div class=legs></div></section>
+<nav id=tabs></nav>
+<article><aside><h2>显示内容</h2><div id=editor></div></aside><aside><h2>手动路况</h2><small>修改后切换到路网、路况或绕行查看效果。</small><div id=roads></div></aside></article><aside style="margin-top:15px"><div class=row><h2>播放顺序</h2><label><input id=cycle type=checkbox role=switch>轮播模板</label><button id=add>加入当前模板</button></div><small id=info>最多 10 个。添加时保存当前设置，手动切换模板会暂停轮播。</small><div id=queue></div></aside>
+<footer>本页使用示例道路与时间，不连接服务器。游戏字体、光照和图形粗细以客户端为准。<button id=reset>恢复示例</button></footer>
+<script>
+const $=s=>document.getElementById(s),names='限速提示 车道 路况 路网 绕行 信号 公交 事件 分区 翻页'.split(' '),colors=['#b4bdc3','#58e986','#ffcb36','#ff634b','#ff384e','#ff4646'],states=['暂无','畅通','缓行','拥堵','严重拥堵','封闭']
+let tab=0,n=0,run=true
+function field(title,id,value,opts){return '<label>'+title+(opts?'<select id='+id+'>'+opts.map((a,i)=>'<option '+(i===value?'selected':'')+'>'+a+'</option>').join('')+'</select>':'<input maxlength=42 id='+id+' value="'+value+'">')+'</label>'}
+const val=k=>$(k).value,idx=k=>$(k).selectedIndex,esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const road=['临东大道','中央大街','机场高速']
+$('roads').innerHTML=road.map((r,i)=>'<div class=row>'+field('路段','r'+i,r)+field('状态','s'+i,i+1,states)+field('预计分钟','m'+i,[5,8,12][i])+'</div>').join('')
+function choose(i){
+ tab=i;n=0;Array.from($('tabs').children).forEach((b,j)=>b.className=j===i?'active':'')
+ $('caption').textContent='预览　/　'+names[i]+'　·　示例屏'
+ $('editor').innerHTML=[field('限速 km/h','speed','60')+field('向左滚动','msg','前方施工，请减速慢行，注意避让')+'<label><input type=checkbox id=rain>模拟雨天限速 40</label>',[0,1,2,3].map(j=>field('车道 '+(j+1),'l'+j,[0,0,1,2][j],['↓','↙','×','↘','BUS','谨慎','空白'])).join(''),'路名、拥堵等级和预计时间在手动路况中设置。','三条道路示意图。颜色随人工路况切换。','示例将三条路视为同一目的地的备选路线，排除封闭和无数据路段。',field('示例灯色','light',0,['红灯','黄灯','绿灯','感应等待'])+field('绿波建议速度','wave','45'),field('模拟时段','rush',0,['高峰','平峰']),field('事件','ev',0,['前方施工','交通事故','道路封闭','雷暴预警','大型活动','夜间行车','行人过街'])+field('行动提示','act','请提前绕行'),field('左区','left','40')+field('中区','mid','前方施工')+field('右区','right','↗')+field('宽度比例','ratio','20,60,20'),field('上行','a','公交专用道')+field('下行','b','全程监控中')][i];draw()
+}
+function draw(){
+ const span=(x,c)=>'<span style="color:'+c+'">'+esc(x)+'</span>',ring=x=>'<span class=limit>'+esc(x)+'</span>',rs=road.map((_,i)=>({r:val('r'+i),s:idx('s'+i),m:Number(val('m'+i))})),wrap=(x)=>'<div style="font-size:.72em;text-align:center">'+x+'</div>'
+ let h=''
+ if(tab===0){let s=Array.from(val('msg')+'　　'),k=n%s.length;h=ring($('rain').checked?'40':val('speed').slice(0,3))+span(s.concat(s).slice(k,k+10).join('').padEnd(10,'　'),'#ffbd3d')}
+ if(tab===1)for(let j=0;j<4;j++){let k='l'+j;h+=span(idx(k)===6?'　':val(k),['#50fa86','gold','red','gold','white','gold'][idx(k)])}
+ if(tab===2)h=wrap(rs.map(a=>span(a.r+'　'+states[a.s]+(a.s>0&&a.s<5&&a.m>0?'　约'+a.m+'分钟':''),colors[a.s])).join('<br>'))
+ if(tab===3)h='<svg viewBox="0 0 600 120">'+rs.map((a,j)=>'<path d="M300 105 L300 62 '+['H135','V18','H465'][j]+'" stroke="'+colors[a.s]+'" stroke-width="6" fill="none"/><text x="'+[8,315,475][j]+'" y="'+[68,25,68][j]+'" fill="'+colors[a.s]+'" font-size="20">'+esc(a.r)+'</text>').join('')+'</svg>'
+ if(tab===4){let a=rs.filter(a=>a.s>0&&a.s<5&&a.m>0).sort((a,b)=>a.m-b.m)[0];h=a?span('建议走'+a.r+'　约'+a.m+'分钟',colors[a.s]):'暂无可用路线'}
+ if(tab===5)h=span(val('light')+(idx('light')===0?'　'+(28-Math.floor(n/2)%28)+'秒':idx('light')===2?'　建议 '+val('wave')+' km/h':''),['red','gold','lime','white'][idx('light')])
+ if(tab===6)h=idx('rush')?'允许社会车辆通行':wrap('公交专用道<br>07:00–09:00　17:00–19:00')
+ if(tab===7)h=span('△ '+val('ev')+'　'+val('act'),'gold')
+ if(tab===8)h=['left','mid','right'].map((k,i)=>'<div style="overflow:hidden;text-align:center;flex:'+Math.max(1,Number(val('ratio').split(',')[i])||1)+'">'+esc(val(k))+'</div>').join('')
+ if(tab===9)h=esc(val(Math.floor(n/4)%2?'b':'a'))
+ $('board').innerHTML=h
+}
+names.forEach((name,i)=>{let b=document.createElement('button');b.textContent=name;b.onclick=()=>{stopList();choose(i)};$('tabs').append(b)})
+document.oninput=draw;$('play').onclick=()=>{$('play').textContent=(run=!run)?'暂停播放':'继续播放'};$('reset').onclick=()=>location.reload();choose(0);setInterval(()=>{if(run){n++;if([0,5,9].includes(tab))draw()}},500)
+const items=[],controls=()=>Array.from($('editor').querySelectorAll('input,select'))
+let cursor=0,elapsed=0
+function stopList(){$('cycle').checked=false;elapsed=0}
+function openItem(i){const slot=items[i];cursor=i;elapsed=0;choose(slot.tab);controls().forEach((el,k)=>{el.value=slot.v[k][0];el.checked=slot.v[k][1]});draw()}
+function list(){
+ $('queue').innerHTML=''
+ items.forEach((s,i)=>{
+ const row=document.createElement('div');row.className='row'
+ row.innerHTML='<label><input type=checkbox '+(s.on?'checked':'')+'>'+ (i+1)+'　'+names[s.tab]+'</label><label>停留秒数<input type=number min=2 max=120 value='+s.sec+'></label>'
+ const fields=row.querySelectorAll('input')
+ fields[0].onchange=()=>{stopList();s.on=fields[0].checked}
+ fields[1].onchange=()=>fields[1].value=s.sec=Math.max(2,Math.min(120,Math.round(+fields[1].value)||5))
+ for(const [k,title] of ['查看','上移','下移','删除'].entries()){
+ const b=document.createElement('button');b.textContent=title
+ b.disabled=k===1&&!i||k===2&&i===items.length-1
+ b.onclick=()=>{stopList();if(!k)return openItem(i);items.splice(i,1);if(k!==3)items.splice(i+(k===1?-1:1),0,s);list()}
+ row.append(b)}
+ $('queue').append(row)})
+ $('add').disabled=items.length>=10
+}
+$('add').onclick=()=>{stopList();items.push({tab,v:controls().map(x=>[x.value,x.checked]),on:true,sec:5});list()}
+for(const i of [0,2,3]){choose(i);$('add').click()}choose(0)
+$('cycle').onchange=()=>{let i=items.findIndex(s=>s.on);if(i<0){stopList();$('info').textContent='请先启用至少一个模板。'}else if($('cycle').checked)openItem(i)}
+setInterval(()=>{if(run&&$('cycle').checked&&++elapsed>=items[cursor].sec){do{cursor=(cursor+1)%items.length}while(!items[cursor].on);openItem(cursor)}},1000)
+</script></html>

@@ -1,7 +1,7 @@
-import {DebugCircle,DebugText,debugDrawer} from '@minecraft/debug-utilities'
+import {DebugLine,DebugCircle,DebugText,debugDrawer} from '@minecraft/debug-utilities'
 import {world,system} from '@minecraft/server'
 import {CustomForm,ObservableString,ObservableBoolean,ObservableNumber} from '@minecraft/server-ui'
-import {marqueePlan,driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
+import {roadLevels,boardTypes,laneMarks,incidents,cleanLabel,roadData,timeRanges,timeOn,routeAdvice,signalLabel,marqueePlan,driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
 
 // One item, two axes. Set orientation before placement, with no later updates.
 system.beforeEvents.startup.subscribe(({blockComponentRegistry})=>{
@@ -86,6 +86,7 @@ function activate(c){
 function ensureTimer(){
  if(timer===undefined)timer=system.runInterval(()=>{
     if(cursor%5===0&&(ledHosts.size||screens.size))refreshFaces(world.getAllPlayers())
+    if(zoneBoards.size)advanceZones()
     if(playing.size)advanceCaptions(system.currentTick)
     if(vmJobs.size)vmDrain()
     const q=lanes[cursor],t=half()
@@ -96,6 +97,7 @@ function ensureTimer(){
     }
     for(const box of q)if(box.t!==t||box.dirty)render(box,t)
     drainDigits()
+    if(wakeBoards.size||guideQueue.size||clockBoards.size)boardTasks()
   },1)
 }
 function sleep(c){
@@ -106,7 +108,7 @@ function sleep(c){
   clearLED(c.p)
   live.delete(c);lane(c).delete(c)
   if(signLinks.size)syncSignals(c)
-  if(!live.size&&!screens.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
+  if(!live.size&&!screens.size&&!wakeBoards.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
 // Binding checks run only on user interaction, never in the animation loop.
 // Runs are stored from the lower coordinate, independent of build order.
@@ -362,6 +364,7 @@ function advanceCaptions(now){
  }
 }
 function clearText(e){
+ if(e?.animations){zoneBoards.delete(e);e.animations=undefined}
  if(e)clearLED(e)
  if(!e?.text)return
  for(const text of e.text){
@@ -451,8 +454,9 @@ function showRow(text,list){
  if(!row)return
  clearCopies(text)
  for(let i=1;i<list.length;i++){
-  const copy=row.ring?speedRing(row.loc,row.face):new DebugText(row.loc,row.line)
-  if(!row.ring)orientText(copy,row.face)
+  const copy=row.end?new DebugLine(row.loc,row.end):row.ring?speedRing(row.loc,row.face):new DebugText(row.loc,row.line)
+  if(row.end)copy.color=text.color
+  else if(!row.ring)orientText(copy,row.face)
   copy.scale=text.scale
   copy.defaultVisibleToAll=false
   copy.visibleTo=[list[i]]
@@ -1413,12 +1417,14 @@ function vmBlackout(e,retain){
  }
 }
 function vmSleep(e){
+ wakeBoards.delete(e)
+ if(e.guide)unsubscribeGuide(e)
  if(e.noticeId){dropNotice(e);e.disabled=false}
  // An uninterrupted, fully applied colour survives a short trip out of range.
  if(vmJobs.delete(e)||e.retryLight)e.target=undefined
  e.retryLight=false
  clearText(e);vmLive.delete(e)
- if(!screens.size&&!live.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
+ if(!screens.size&&!live.size&&!wakeBoards.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
 function vmForget(e,replacement){
  if(e.id!==replacement?.id){
@@ -1519,12 +1525,12 @@ function vmWake(e,config,level){
    e.target=0
    return
   }
-  vmRender(e,config)
+  if(config.guide?.enabled){subscribeGuide(e,config.guide);updateGuide(e)}else vmRender(e,config)
   if(e.text){
    e.night=(level??fillLevel())===2
    vmLive.add(e);vmLight(e,true);ensureTimer()
   }
- }catch{vmSleep(e)}
+ }catch(err){if(e.guide)console.warn("LD guide "+err);vmSleep(e)}
 }
 function vmSave(r,old,cfg){
  world.setDynamicProperty(r.id,JSON.stringify(cfg))
@@ -1541,10 +1547,15 @@ function vmRefresh(level){
   if(!next.has(e)&&dist(e,v.p)<=128*128)next.add(e)
  })
  for(const e of vmLive)if(!next.has(e))vmSleep(e)
+ for(const e of wakeBoards)if(!next.has(e))wakeBoards.delete(e)
+ let immediate=16
  for(const e of next){
   if(e.disabled)continue
   level??=fillLevel()
-  if(!e.text)vmWake(e,undefined,level)
+  if(!e.text){
+   if(immediate-->0){wakeBoards.delete(e);vmWake(e,undefined,level)}
+   else if(wakeBoards.size<1024){wakeBoards.add(e);ensureTimer()}
+  }
   else if(e.night!==(level===2)||e.retryLight){
    e.night=level===2
    if(e.retryLight){e.retryLight=false;e.target=undefined}
@@ -1597,6 +1608,7 @@ async function vmPanel(p,b){
  for(const state of [choice,multi,sync,motion,full])state.subscribe(refresh)
  refresh()
  const select=(name,v,items,visible)=>f.dropdown(name,v,items.map((label,value)=>({label,value})),visible?{visible}:{})
+ if(cfg.guide?.enabled)f.label('智能模板已启用。保存普通整屏会暂停智能模板，保留列表。')
  select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道','左侧限速＋右侧滚动提示'])
  const input=(name,initial,visible)=>{
   const v=new ObservableString(initial,{clientWritable:true})
@@ -1665,9 +1677,11 @@ async function vmPanel(p,b){
   }
   const target=one?vmScan(b,false,true).r:r
   if(one&&old)vmRemove(old,b.location)
-  vmSave(target,one?undefined:old,{full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
+  vmSave(target,one?undefined:old,{guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
   p.sendMessage('已保存 '+target.w+' × '+target.h+' 情报板。'+(signal&&!cfg.follow?'请在控制箱的情报板联动中点选此屏。':''))
  }
+ button('智能模板与轮播',()=>nextForm(p,()=>guideMenu(p,b)))
+ button('设置道路路况',()=>nextForm(p,()=>roadMenu(p,b)))
  button('保存整屏',()=>saveBoard())
  if(r.w*r.h>1){
   if(old)f.label('单独设置此格后，原内容保留在剩余的最大矩形。')
@@ -1770,6 +1784,7 @@ function halt(){
   fillTarget=fillTask=undefined
   fillQueue.clear();fillCells.clear();fillNear.clear();fillView.length=0
   signLinks.clear();timingCopies.clear();waveStarts.clear()
+  wakeBoards.clear();clockBoards.clear();roadBoards.clear();weatherBoards.clear();guideQueue.clear()
   vmJobs.clear();vmCells.clear();vmLive.clear()
   playing.clear()
   tiles.fill(undefined)
@@ -2215,13 +2230,15 @@ function boardNotice(e,cfg){
  signLinks.get(id).add(e)
  const n=m.notice??0
  if(!n){
+  e.wave=m.wave
+  if(cfg.guide?.enabled)return cfg
   if(!cfg.signal)return cfg
   e.signalConfig=cfg
   return signalContent(e,boxes.get(id))
  }
  if(n===3)return {...cfg,enabled:false}
  const text=m.messages?.[n]||reportText[n]
- return {...cfg,pages:undefined,style:0,rows:[text,''],color:n===1?1:n===4?5:0,mode:0}
+ return {...cfg,guide:undefined,pages:undefined,style:0,rows:[text,''],color:n===1?1:n===4?5:0,mode:0}
 }
 function signAspect(c,g){
  if(!c?.frames||!live.has(c))return 0
@@ -2237,6 +2254,11 @@ function syncSignals(c){
  const linked=signLinks.get(c.id)
  if(!linked)return
  for(const e of linked){
+  if(e.guide){
+   const s=e.guide.items[e.slot]
+   if(s.type===5||s.type===6||s.type===9&&s.parts.some(p=>p.source===1))guideQueue.add(e)
+   continue
+  }
   const cfg=e.signalConfig
   if(!cfg||e.aspect===signAspect(c,cfg.signal.group))continue
   try{
@@ -2304,7 +2326,7 @@ function commitTiming(c,s,m,extra={}){
  }
  c.dirty=true
  render(c,half())
- if(next.uid&&m.notice!==next.notice)notifyBoards(c.id)
+ if(next.uid&&(m.notice!==next.notice||extra.wave))notifyBoards(c.id)
 }
 function editor(p,c,title){
  const f=new CustomForm(p,title),snapshot=stamp(c),key=toolboxKey(c.id),raw=world.getDynamicProperty(key)
@@ -2577,7 +2599,7 @@ function wavePanel(p,c){
    const calc=waveOffset(start,pattern,start.g,+meters(),start.speed)
    const s={...settingsOf(c,m),pattern,offset:calc.offset}
    const text=(same?'保留本箱配时。':'周期不同，确认后将使用起点配时。')+'行驶 '+calc.travel+' 秒，周期第 '+calc.start+' 秒转绿。'+(c.mode?'切至自动后生效。':'')
-   nextForm(p,()=>previewTiming(p,c,s,text,{},()=>wavePanel(p,c)))
+   nextForm(p,()=>previewTiming(p,c,s,text,{wave:{speed:start.speed,pattern,offset:calc.offset}},()=>wavePanel(p,c)))
   })
  }
  return f.show()
@@ -2852,3 +2874,378 @@ world.beforeEvents.playerInteractWithBlock.subscribe(e=>{
   finally{openForms.delete(uid)}
  })
 })
+
+// Only active boards subscribe. Manual road records are shared by road name.
+const wakeBoards=new Set(),guideQueue=new Set(),clockBoards=new Set(),weatherBoards=new Set(),roadBoards=new Map()
+const roadKey=id=>'ldroad1:'+id
+const getRoad=id=>readTool(roadKey(id),{id,level:0,minutes:0,meters:0})
+function saveRoad(data){
+ const r=roadData(data)
+ world.setDynamicProperty(roadKey(r.id),JSON.stringify(r))
+ for(const e of roadBoards.get(r.id)??[])guideQueue.add(e)
+}
+system.afterEvents?.scriptEventReceive?.subscribe(({id,message,sourceEntity:p})=>{
+ if(id!=='ldsignal:road'||p?.typeId!=='minecraft:player'||!p.hasTag('ldsignal.edit'))return
+ try{saveRoad(JSON.parse(message));p.sendMessage('已更新路况。')}catch(err){p.sendMessage(String(err))}
+})
+const weatherKey=id=>'ldweather1:'+id.replace(/^minecraft:/,'')
+world.afterEvents.weatherChange?.subscribe(ev=>{
+ const key=weatherKey(ev.dimension)
+ world.setDynamicProperty(key,ev.newWeather)
+ for(const e of weatherBoards)if(weatherKey(e.d.id)===key)guideQueue.add(e)
+})
+function unsubscribeGuide(e){
+ clockBoards.delete(e);weatherBoards.delete(e);guideQueue.delete(e)
+ for(const id of e.roadIds??[]){
+  const set=roadBoards.get(id)
+  set?.delete(e)
+  if(!set?.size)roadBoards.delete(id)
+ }
+ e.roadIds=e.guide=e.guideKey=e.guideSlot=undefined
+}
+function subscribeGuide(e,g){
+ e.guide=g
+ e.roadIds=new Set(g.items.flatMap(s=>s.roads??[]))
+ for(const id of e.roadIds){
+  if(!roadBoards.has(id))roadBoards.set(id,new Set())
+  roadBoards.get(id).add(e)
+ }
+ if(g.items.some(s=>s.type===8)||g.weather)weatherBoards.add(e)
+ if(g.auto||g.event||g.items.some(s=>[7,8].includes(s.type)))clockBoards.add(e)
+ e.slot=g.auto?g.items.findIndex(s=>s.on):g.current
+ e.until=system.currentTick+20*g.items[e.slot].seconds
+}
+function boardTasks(){
+ const now=system.currentTick
+ if(now%20===0)for(const e of clockBoards){
+  const g=e.guide
+  if(g.auto&&now>=e.until){
+   for(let i=0;i<g.items.length;i++){e.slot=(e.slot+1)%g.items.length;if(g.items[e.slot].on)break}
+   e.until=now+g.items[e.slot].seconds*20
+   guideQueue.add(e)
+  }
+  if(g.event||g.items[e.slot].type===7)guideQueue.add(e)
+ }
+ let budget=16
+ for(const e of guideQueue){
+  guideQueue.delete(e)
+  try{if(e.guide)updateGuide(e)}catch(err){vmSleep(e);console.warn('LD guide '+err)}
+  if(!--budget)return
+  if(budget===4&&wakeBoards.size)break
+ }
+ for(const e of wakeBoards){
+  wakeBoards.delete(e)
+  if(!e.text&&!e.disabled&&vmCells.get(e.cell)?.has(e)&&viewers.some(v=>v.d===e.d.id&&dist(e,v.p)<=16384))vmWake(e)
+  if(!--budget)return
+ }
+ if(!screens.size&&!live.size&&!wakeBoards.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
+}
+function guideClock(g){
+ if(!g.real)return {minute:Math.floor(((world.getTimeOfDay()+6000)%24000)*.06),day:1}
+ const now=new Date(Date.now()+480*60000)
+ return {minute:now.getUTCHours()*60+now.getUTCMinutes(),day:now.getUTCDay()}
+}
+function guideState(e){
+ const g=e.guide,s=g.items[e.slot],c=boxes.get(e.noticeId),linked=c&&live.has(c)?c:null
+ if(g.event){
+  const {minute,day}=guideClock(g)
+  if(timeOn(g.ranges,minute,day,g.weekdays)&&(!g.end||Date.now()<g.end)&&Date.now()>=g.start)
+   return {type:13,msg:incidents[g.event]+' '+g.action,limit:g.limit}
+ }
+ if(g.weather||s.type===8){
+  const w=world.getDynamicProperty(weatherKey(e.d.id))
+  if(w==='Rain'||w==='Thunder'||w===1||w===2)return {type:13,limit:g.rain,msg:w==='Thunder'||w===2?'雷暴预警　谨慎驾驶':'雨天路滑　保持车距'}
+ }
+ if(s.type===9)return {...s,parts:s.parts.map(p=>({...p,display:p.source===1?signalLabel(linked,s.group):p.source===2?roadLevels[getRoad(p.msg).level]:p.msg}))}
+ if(s.type===5)return {type:5,msg:signalLabel(linked,s.group)}
+ if(s.type===6){
+  const wave=e.wave
+  return {type:6,msg:linked&&wave&&wave.pattern===c.pattern&&wave.offset===c.offset&&!c.mode?'绿波建议 '+wave.speed+' km/h':'暂无绿波建议'}
+ }
+ if(s.type===7){
+  const {minute,day}=guideClock(g)
+  return {type:7,msg:timeOn(s.ranges,minute,day,g.weekdays)?'公交专用道':'允许社会车辆通行'}
+ }
+ if(s.type===8)return {type:13,limit:s.limit,msg:s.msg||'请保持车距'}
+ if(s.type>=1&&s.type<=4)return {...s,data:s.roads.map(getRoad)}
+ return s
+}
+const ink=['§7','§a','§e','§c','§4','§c']
+function guideLine(e,u,v,a,b,level){
+ const [x,z]=normals[e.face]
+ const at=(p,q)=>({dimension:e.d,x:e.x+.5-x*.334+z*p*e.w,y:e.y+.5+q*e.h,z:e.z+.5-z*.334-x*p*e.w})
+ const loc=at(u,v),end=at(a,b),shape=new DebugLine(loc,end)
+ const [red,green,blue]=[[.6,.6,.6],[.15,1,.2],[1,.85,0],[1,.2,.1],[.7,0,0],[1,0,0]][level]
+ shape.color={red,green,blue,alpha:1}
+ rowsByShape.set(shape,{loc,end,face:e.face,copies:[]})
+ shape.defaultVisibleToAll=false;e.text.push(shape);debugDrawer.addShape(shape,e.d)
+}
+function renderGuide(e,s){
+ const [x,z]=normals[e.face],w=e.w,h=e.h
+ e.text=[];e.panelView={face:e.face,depth:.334,range:Infinity,parts:e.text}
+ e.hue=2;screens.set(e,e.d)
+ function label(str,cx=0,cy=0,width=1,height=1,color='§e',zoom=1,align=0,pad=.05){
+  const chars=Math.max(1,Array.from(str).length),space=width*w*(1-2*pad)
+  const scale=Math.min(3.1*h*height*zoom,3.5*space/chars)
+  const dx=align*(space-chars*scale/3.5)/2
+  addSignRow(e.d,e,e.face,x,z,.334,e.y+.5+cy*h+.096*scale,scale,color+(str||' '),false,cx*w+dx)
+ }
+ if(s.type===0){
+  const n=s.lanes.length
+  s.lanes.forEach((a,i)=>{
+   if(a===6)return
+   const off=(i+.5+s.offsets[i]/100)/n-.5
+   label(['↓','×','↙','↘','↓','BUS'][a],off,0,(1-2*Math.abs(s.offsets[i])/100)/n,1,['§a','§c','§e','§e','§e','§f'][a])
+  })
+  if(!e.text.length)label('')
+ }else if(s.type===1||s.type===3){
+  const n=s.data.length
+  s.data.forEach((r,i)=>{
+   const distance=r.meters?' '+(r.meters/1000).toFixed(1)+'km':''
+   const eta=r.minutes&&r.level&&r.level!==5?' 约'+r.minutes+'分钟':''
+   label(r.id+(s.type===3?distance:'')+' '+roadLevels[r.level]+eta,0,.5-(i+.5)/n,1,1/n,ink[r.level])
+  })
+ }else if(s.type===2){
+  guideLine(e,0,-.41,0,-.05,0)
+  s.data.forEach((r,i)=>{
+   const side=[-1,0,1][i]
+   guideLine(e,0,-.05,.31*side,side?-.05:.18,r.level)
+   label(r.id,.32*side,side?-.25:.32,.32,.26,ink[r.level])
+  })
+ }else if(s.type===4)label(routeAdvice(s.data))
+ else if(s.type===9){
+  let start=-.5
+  const total=s.parts.reduce((a,p)=>a+p.weight,0)
+  for(const p of s.parts){
+   const fraction=p.weight/total,center=start+fraction/2
+   const width=s.vertical?1:fraction,height=s.vertical?fraction:1
+   let msg=p.display
+   const color=vmColors[p.color],pad=p.pad/100
+   if(p.play&&p.source===0){
+    const cols=Math.max(1,Math.floor(width*w*(1-2*pad)/(height*h*p.zoom/100)))
+    const plan=boardPlan(msg,[p.play===3?5:p.play,1,0,true],cols)
+    if(plan.count>1){
+     const a=e.animations??=[]
+     a.push({plan,color,row:e.text.length,index:0,next:system.currentTick+plan.period})
+     msg=captionFrame(plan,0)[0].padEnd(cols)
+    }
+   }
+   label(msg,s.vertical?0:center,s.vertical?-center:0,width,height,color,p.zoom/100,p.align-1,pad)
+   start+=fraction
+  }
+ }else if(s.type===13){
+  if(s.limit&&w>=3*h){addLimit(e,String(s.limit),(1.14*h-w)/2);label(s.msg,.57*h/w,0,1-1.14*h/w)}
+  else label((s.limit?'限速'+s.limit+' ':'')+s.msg)
+ }else label(s.msg,0,0,1,1,s.msg.includes('红灯')?'§c':s.msg.includes('绿灯')?'§a':'§e')
+ setAudience(e.d,e,e.panelView)
+ if(e.animations)zoneBoards.add(e)
+}
+const zoneBoards=new Set()
+function advanceZones(){
+ for(const e of zoneBoards){
+  if(!e.panelView?.audience?.length)continue
+  for(const a of e.animations){
+   if(a.next>system.currentTick)continue
+   a.index=(a.index+1)%a.plan.count
+   const line=a.color+captionFrame(a.plan,a.index)[0].padEnd(a.plan.columns)
+   try{if(rowsByShape.get(e.text[a.row]).line!==line)writeRow(e.text[a.row],line)}
+   catch{vmSleep(e);break}
+   a.next=system.currentTick+a.plan.period
+  }
+ }
+}
+function updateGuide(e){
+ const s=guideState(e)
+ if(e.guideSlot===e.slot&&s===e.guide.items[e.slot]&&s.type!==9&&e.guideKey===s)return
+ const key=s===e.guide.items[e.slot]&&s.type!==9?s:JSON.stringify(s)
+ if(e.guideKey===key)return
+ if(e.text&&e.guideSlot===e.slot&&s.type===5&&e.guideType===5&&s.msg.length===e.guideMsg?.length){
+  writeRow(e.text[0],(s.msg.includes('红灯')?'§c':s.msg.includes('绿灯')?'§a':'§e')+s.msg)
+ }else{
+  clearText(e)
+  if(s.type>=10&&s.type<=12)vmRender(e,{rows:[s.msg,s.bottom],mode:s.type===11?5:s.motion,style:s.type===12?6:0,limit:String(s.limit),color:s.color,full:s.type===11,speed:s.speed})
+  else renderGuide(e,s)
+ }
+ e.guideType=s.type;e.guideMsg=s.msg;e.guideSlot=e.slot;e.guideKey=key
+ if(e.text&&e.night!==undefined)vmLight(e,true)
+}
+
+
+// DDUI edits are drafts until Save. Recheck the board and its stored revision on every action.
+function boardForm(p,b,title){
+ const {r,old}=vmScan(b,true),raw=world.getDynamicProperty(r.id),cfg=JSON.parse(raw||'{}')
+ const f=new CustomForm(p,title)
+ function button(name,fn){
+  f.button(name,()=>{
+   try{
+    if(!p.isValid||!p.hasTag('ldsignal.edit')||p.dimension.id!==r.d.id||dist(b.location,p.location)>100||!vmMatch(r.d.getBlock(b.location),r.face)||vmScan(b,true).r.id!==r.id||vmAt(r.d,b.location)!==old||world.getDynamicProperty(r.id)!==raw)throw Error('屏幕或权限已变更，请重新打开。')
+    fn();f.close()
+   }catch(err){p.sendMessage(String(err))}
+  })
+ }
+ function input(name,value='',visible){
+  const v=new ObservableString(String(value),{clientWritable:true})
+  f.textField(name,v,visible?{visible}:{})
+  return ()=>v.getData().trim()
+ }
+ function flag(name,value,visible){
+  const v=new ObservableBoolean(!!value,{clientWritable:true})
+  f.toggle(name,v,visible?{visible}:{})
+  return v
+ }
+ function number(name,value,min,max,visible){
+  const read=input(name,value,visible)
+  return ()=>{
+   const v=read()
+   if(!/^\d+$/.test(v)||+v<min||+v>max)throw Error(name+' 请填 '+min+'–'+max+' 的整数。')
+   return +v
+  }
+ }
+ return {r,old,cfg,f,button,input,number,flag}
+}
+function roadMenu(p,b,id=''){
+ const {f,input,button,number}=boardForm(p,b,'手动路况')
+ const r=getRoad(id),key=input('道路名（同名共享，最多 16 字）',id)
+ button('读取道路',()=>{const name=cleanLabel(key(),16);if(!name)throw Error('请输入道路名。');nextForm(p,()=>roadMenu(p,b,name))})
+ f.label(id?'正在编辑 '+id:'新建道路。已有道路请先读取。')
+ const level=dropdown(f,'通行状态',roadLevels,r.level)
+ const minutes=number('预计分钟（0 表示未知）',r.minutes,0,999)
+ const meters=number('距离米数（0 表示未知）',r.meters,0,99999)
+ button('保存路况',()=>{
+  const name=cleanLabel(key(),16)
+  if(name!==id&&world.getDynamicProperty(roadKey(name))||name===id&&JSON.stringify(r)!==JSON.stringify(getRoad(name)))throw Error('道路已存在或已变化，请重新读取。')
+  saveRoad({id:name,level:level(),minutes:minutes(),meters:meters()})
+  p.sendMessage('已更新 '+name+' · '+roadLevels[level()])
+ })
+ button('返回',()=>nextForm(p,()=>vmPanel(p,b)))
+ return f.show()
+}
+function guideMenu(p,b,draft){
+ const {f,cfg,button,r,old,flag}=boardForm(p,b,'智能模板与轮播')
+ const g=draft??cfg.guide??{enabled:true,current:0,auto:false,items:[],rain:40}
+ const enabled=flag('启用智能模板',g.enabled),auto=flag('轮播模板',g.auto)
+ f.label('关闭轮播时固定显示选中的模板。开启后按列表顺序播放，跳过已停用项。')
+ const current=dropdown(f,'固定显示',g.items.length?g.items.map((s,i)=>(i+1)+' · '+boardTypes[s.type]):['请先添加模板'],g.current)
+ function read(){g.enabled=enabled.getData();g.auto=auto.getData();g.current=current();return g}
+ for(const [i,s] of g.items.entries())button((i+1)+'　'+boardTypes[s.type]+' · '+(s.on?s.seconds+' 秒':'已停用'),()=>{read();nextForm(p,()=>slotMenu(p,b,g,i))})
+ if(g.items.length<10)button('添加模板（'+g.items.length+'/10）',()=>{read();nextForm(p,()=>slotMenu(p,b,g,g.items.length))})
+ button('天气、时段与临时事件',()=>{read();nextForm(p,()=>eventMenu(p,b,g))})
+ button('保存并应用',()=>{
+  read()
+  if(g.enabled&&(!g.items.length||g.auto&&!g.items.some(s=>s.on)))throw Error('请先启用至少一个模板。')
+  if(g.items.some(s=>s.type===12)&&r.w<3*r.h)throw Error('限速组合需要宽高比至少 3∶1。')
+  const next={rows:['',''],...cfg,enabled:true,guide:g}
+  if(JSON.stringify(next).length>10000)throw Error('内容过长，请精简模板。')
+  vmSave(r,old,next);p.sendMessage('已保存 '+g.items.length+' 个模板。')
+ })
+ button('放弃修改并返回',()=>nextForm(p,()=>vmPanel(p,b)))
+ return f.show()
+}
+function eventMenu(p,b,g){
+ const {f,button,flag,number,input}=boardForm(p,b,'时段与临时事件')
+ const real=flag('现实时间（北京时间），关闭使用游戏时间',g.real)
+ const weekdays=flag('仅周一至周五',g.weekdays,real)
+ const weather=flag('雨天、雷暴优先显示限速',g.weather)
+ const rain=number('雨天限速',g.rain??40,1,199)
+ const event=dropdown(f,'临时事件',incidents,g.event??0)
+ const action=input('行动提示',g.action??'请减速慢行')
+ const limit=number('事件限速（0 为不显示）',g.limit??0,0,199)
+ const times=input('每日时段（如 22:00-06:00，空白全天）',g.times)
+ const delay=number('从应用设置起，延迟多少分钟开始',0,0,10080)
+ const duration=number('持续分钟（0 为不限）',0,0,10080)
+ const restart=flag('重新计算开始和结束时间',!g.event)
+ f.label('控制箱通知优先，其次为临时事件、天气和模板。修改延迟或持续时间时请打开重新计算。')
+ button('确定',()=>{
+  const reset=restart.getData()||event()!==g.event
+  const start=reset?Date.now()+delay()*60000:g.start
+  Object.assign(g,{real:real.getData(),weekdays:real.getData()&&weekdays.getData(),weather:weather.getData(),rain:rain(),event:event(),action:cleanLabel(action()),limit:limit(),times:times(),ranges:timeRanges(times()),start,end:reset&&duration()?start+duration()*60000:reset?0:g.end})
+  nextForm(p,()=>guideMenu(p,b,g))
+ })
+ button('返回',()=>nextForm(p,()=>guideMenu(p,b,g)))
+ return f.show()
+}
+function slotMenu(p,b,g,i){
+ const {f,button,flag,number,input}=boardForm(p,b,'模板 '+(i+1))
+ const s=g.items[i]??{type:0,on:true,seconds:6}
+ const on=flag('参加轮播',s.on),seconds=number('停留秒数',s.seconds,2,120)
+ const type=new ObservableNumber(s.type,{clientWritable:true})
+ f.dropdown('显示模板',type,boardTypes.map((label,value)=>({label,value})))
+ const show=(...ids)=>{
+  const v=new ObservableBoolean(ids.includes(type.getData()))
+  type.subscribe(()=>v.setData(ids.includes(type.getData())))
+  return v
+ }
+ const lanes=show(0),roads=show(1,2,3,4),custom=show(9)
+ const count=dropdown(f,'车道数',Array.from({length:8},(_,j)=>String(j+1)),(s.lanes?.length??4)-1,lanes)
+ const marks=Array.from({length:8},(_,j)=>dropdown(f,'车道 '+(j+1),laneMarks,s.lanes?.[j]??0,lanes))
+ const offsets=input('各车道偏移百分比（逗号分隔，-40 至 40）',s.offsets?.join(',')??'',lanes)
+ const names=Array.from({length:3},(_,j)=>input('道路 '+(j+1)+'（与手动路况同名）',s.roads?.[j]??'',roads))
+ f.label('路网按左、直、右排列。绕行请填写同一目的地的备选道路。',{visible:roads})
+ const group=dropdown(f,'控制箱方向（先配置情报板联动）',labels,s.group??0,show(5,9))
+ f.label('跟随已应用绿波偏移的控制箱。感应信号不预测秒数。',{visible:show(5,6)})
+ const times=input('公交时段（空白全天）',s.times??'07:00-09:00,17:00-19:00',show(7))
+ const limit=number('常规限速',s.limit??60,1,199,show(8,12,13))
+ const msg=input('文字或行动提示',s.msg??'',show(8,10,11,12,13)),bottom=input('第二行',s.bottom??'',show(11))
+ const color=dropdown(f,'文字颜色',['红','黄','绿','白','青','橙'],s.color??1,show(10,11,12))
+ const motion=dropdown(f,'播放方式',['固定','向左','向右','向上','向下','翻页','闪烁'],s.motion??0,show(10))
+ const speed=dropdown(f,'速度',['慢','正常','快'],s.speed??1,show(10,11,12))
+ const vertical=flag('上下分区，关闭时左右分区',s.vertical,custom)
+ const zones=Array.from({length:3},(_,j)=>{
+  const part=s.parts?.[j]??{},name='区域 '+(j+1)+' · '
+  const source=dropdown(f,name+'来源',['文字','信号','路况'],part.source??0,custom)
+  const text=input(name+'文字或路名（空白跳过）',part.msg??'',custom)
+  const weight=number(name+'比例权重',part.weight??1,1,100,custom)
+  const tint=dropdown(f,name+'颜色',['红','黄','绿','白','青','橙'],part.color??1,custom)
+  const align=dropdown(f,name+'对齐',['左','中','右'],part.align??1,custom)
+  const zoom=number(name+'字号百分比',part.zoom??100,30,100,custom)
+  const pad=number(name+'边距百分比',part.pad??5,0,30,custom)
+  const play=dropdown(f,name+'播放',['固定','左滚','右滚','翻页'],part.play??0,custom)
+  return ()=>({source:source(),msg:cleanLabel(text(),source()===2?16:64),weight:weight(),color:tint(),align:align(),zoom:zoom(),pad:pad(),play:play()})
+ })
+ const back=()=>nextForm(p,()=>guideMenu(p,b,g))
+ function save(move){
+  const t=type.getData(),v={type:t,on:on.getData(),seconds:seconds()}
+  if(!Number.isInteger(t)||!boardTypes[t])throw Error('请选择模板。')
+  if(t===0){
+   v.lanes=marks.slice(0,count()+1).map(read=>read())
+   const arr=offsets().split(/[,，]/).map(Number)
+   if(arr.some(n=>!Number.isInteger(n)||Math.abs(n)>40))throw Error('偏移请填 -40 至 40。')
+   v.offsets=v.lanes.map((_,k)=>arr[k]??0)
+  }
+  if(t>=1&&t<=4){
+   v.roads=names.map(get=>cleanLabel(get(),16)).filter(Boolean)
+   if(!v.roads.length)throw Error('请填写至少一条道路。')
+  }
+  if(t===5||t===9)v.group=group()
+  if(t===7){v.times=times();v.ranges=timeRanges(v.times)}
+  if(t===9){
+   v.vertical=vertical.getData()
+   v.parts=zones.map(get=>get()).filter(z=>z.msg||z.source===1)
+   if(!v.parts.length)throw Error('请填写分区。')
+   v.roads=v.parts.filter(z=>z.source===2).map(z=>z.msg)
+  }
+  if(t===8||t>=10){
+   v.msg=cleanLabel(msg(),128)
+   if(!v.msg&&t!==8)throw Error('请输入提示文字。')
+   v.bottom=t===11?cleanLabel(bottom(),128):''
+   if([8,12,13].includes(t))v.limit=limit()
+   v.motion=motion();v.color=color();v.speed=speed()
+  }
+  g.items[i]=v
+  if(move){
+   const j=i+move
+   ;[g.items[i],g.items[j]]=[g.items[j],g.items[i]]
+   if(g.current===i)g.current=j
+   else if(g.current===j)g.current=i
+  }
+  back()
+ }
+ button('确定并回到列表',()=>save(0))
+ if(i<g.items.length){
+  if(i)button('保存并上移',()=>save(-1))
+  if(i+1<g.items.length)button('保存并下移',()=>save(1))
+  button('从列表移除',()=>{g.items.splice(i,1);g.current=Math.max(0,Math.min(g.current-(i<g.current?1:0),g.items.length-1));back()})
+ }
+ button('取消',back)
+ return f.show()
+}
