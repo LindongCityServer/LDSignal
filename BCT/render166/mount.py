@@ -16,7 +16,7 @@ def view(kind,angle):
 page=Image.new('RGB',(1500,860),'white')
 ImageDraw.Draw(page).rectangle((0,0,1499,88),fill=navy)
 txt(page,(34,43),'XC-01   /   小型控制箱挂装',32,'white')
-txt(page,(1468,43),'LD SIGNAL     1.6.6',22,'white',True,'rm')
+txt(page,(1468,43),'LD SIGNAL     1.8.23',22,'white',True,'rm')
 for i,(kind,angle,title) in enumerate([('pole',38,'普通竖杆   /   正面'),('led_pole',79,'LED 竖杆   /   侧面'),('vms_leg',133,'格构立柱   /   后侧')]):
  x=25+i*490
  page.paste(view(kind,angle),(x,114))

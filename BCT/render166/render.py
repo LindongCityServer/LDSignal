@@ -5,11 +5,13 @@ import cv2
 cv2.setNumThreads(1)
 root=Path(__file__).resolve().parents[2]
 out=Path(__file__).resolve().parent
-pack=zipfile.ZipFile(root/'LD-Signal.mcaddon')
-bp,rp=[zipfile.ZipFile(io.BytesIO(pack.read('LD-Signal-'+k+'.mcpack'))) for k in ['BP','RP']]
+class Source:
+ def __init__(self,name):self.path=root/name
+ def read(self,k):return (self.path/k).read_bytes()
+bp,rp=Source('BP'),Source('RP')
 names=dict(re.findall(r'^tile.lds:(\w+).name=LD Signal · XC-01 · (.*)$',rp.read('texts/zh_CN.lang').decode(),re.M))
 names={k:v.strip() for k,v in names.items()}
-keys='box large_box round left through right uturn bike bike_left tram ped timer screen ped_column ped_button solar rail_signal rail_base pole arm_x its_camera its_dome its_flash its_lidar its_radar its_rsu vms led_pole led_arm led_tile road_stud etc_bend vms_truss vms_leg'.split()
+keys='box large_box round left through right uturn bike bike_left tram ped timer screen ped_column ped_button solar rail_signal rail_base pole arm_x its_camera its_dome its_flash its_lidar its_radar its_rsu vms led_pole led_arm led_tile road_stud etc_bend vms_truss vms_leg ped_base'.split()
 assert set(keys)==set(names)
 def get(j,k):return json.loads(j.read(k))
 def unit(a):return a/np.linalg.norm(a)
@@ -45,6 +47,7 @@ def params(k):
  if k=='ped':box=(0,.22,1,.49)
  if k in ('timer','screen'):box=(0,.21,1,.60);label='外框侧面'
  if k in ('box','large_box'):return (156,10),(180,0),-1,'south',(0,0,1,1),'背面微型铭牌'
+ if k=='ped_base':return (36,14),(160,9),0,'south',(0,0,1,1),'底座背面'
  if k=='ped_column':return (28,10),(166,4),0,'south',(0,.54,1,.86),'立柱背面'
  if k=='ped_button':return (42,13),(86,2),0,'east',(0,.11,1,.91),'按钮盒侧面  /  竖排'
  if k=='solar':return (142,13),(176,3),17,'south',(0,0,1,1),'底座后门'
@@ -141,7 +144,7 @@ def sheet(k,num):
  p.rectangle((0,0,1559,118),fill=navy)
  p.rectangle((49,38,55,82),fill='#ee5544')
  txt(page,(76,56),names[k].split(' · ')[0],38,'white')
- txt(page,(1507,56),'北辰交通   XC-01    /    LD SIGNAL     1.6.6       •       %02d   /   34'%num,23,'#c5d5df',True,'rm')
+ txt(page,(1507,56),'北辰交通   XC-01    /    LD SIGNAL     1.8.23       •       %02d   /   35'%num,23,'#c5d5df',True,'rm')
  for j,(left,w) in enumerate([(49,654),(724,787)]):
   h=626
   im,visible=render(k,m,j,w,h,2)

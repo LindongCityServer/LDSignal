@@ -50,7 +50,7 @@ if __name__=='__main__':
  page=Image.new('RGB',(1520,1220),'white')
  ImageDraw.Draw(page).rectangle((0,0,1519,94),fill=navy)
  txt(page,(36,46),'北辰交通    /    龙门架拼装',35,'white')
- txt(page,(1480,46),'XC-01    /    LD SIGNAL     1.6.6',24,'white',True,'rm')
+ txt(page,(1480,46),'XC-01    /    LD SIGNAL     1.8.23',24,'white',True,'rm')
  for big,x,title,sub in [(False,34,'ETC 专用龙门架','双柱 5 格高   /   横臂 5 格   /   拼接屏 3 × 1'),(True,630,'大型情报板龙门架','双柱 5 格高   /   桁架 13 × 2   /   拼接屏 9 × 2')]:
   txt(page,(x,142),title,29)
   txt(page,(x,183),sub,21,muted,False)
