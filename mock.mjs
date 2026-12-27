@@ -994,6 +994,20 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  api.updateViewers([player]);timers[1]()
  assert.equal(board.panelView.audience.length,1)
  assert.equal(board.pausedAt,undefined)
+ // The slow pass must probe stationary RTX occlusion, but never probe the old position too.
+ let rays=0,wall=true
+ player.graphicsMode='RayTraced'
+ d.getBlockFromRay=()=>{rays++;if(wall)return {block:{typeId:'minecraft:stone',isSolid:true}}}
+ timers[60]()
+ assert.equal(rays,1);assert.equal(board.panelView.audience.length,0)
+ wall=false;rays=0
+ timers[60]();assert.equal(rays,1)
+ timers[1]();assert.equal(board.panelView.audience.length,1)
+ player.location={...player.location,z:player.location.z+1};rays=0
+ timers[60]();assert.equal(rays,1)
+ delete player.graphicsMode;delete d.getBlockFromRay
+ console.log('PASS one RTX probe on movement, static occlusion and recovery')
+
  delete player.getViewDirection
  console.log('PASS front, partial viewer exit, look-away, grazing, stale resume and re-entry')
 
@@ -1094,6 +1108,21 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  timers[60]();for(let i=0;i<42;i++)timers[1]()
  assert.equal(writes,2000)
  assert([...blocks.values()].every(b=>b.permutation.getState('lds:glow')===7))
+ // A stationary viewer must not suppress retry after an unavailable chunk or a failed write.
+ const victim=[...api.activeBoards][0],normalRead=d.getBlock
+ d.getBlock=p=>p.x>=victim.p.x&&p.x<victim.p.x+victim.w&&p.z===victim.p.z?undefined:normalRead(p)
+ timers[60]();assert.equal(api.activeBoards.size,99)
+ d.getBlock=normalRead
+ timers[60]();assert.equal(api.activeBoards.size,100)
+ const broken=d.getBlock(victim.p),apply=broken.setPermutation
+ broken.setPermutation=()=>{throw Error('simulated failed repaint')}
+ day=6000;timers[60]();for(let i=0;i<43;i++)timers[1]()
+ assert.equal(broken.permutation.getState('lds:glow'),7)
+ broken.setPermutation=apply
+ timers[60]();timers[1]()
+ assert.equal(broken.permutation.getState('lds:glow'),1)
+ console.log('PASS same-position chunk re-entry and failed repaint retry')
+
  for(const o of observers)o.location={x:0,y:4,z:2000}
  timers[60]();assert.equal(shapes.size+api.playing.size,0);assert(!timers[1])
  near=false;events.leave({playerId:'p'});d.getBlock=original

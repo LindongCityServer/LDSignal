@@ -360,7 +360,7 @@ function advanceCaptions(now){
    p.rows=rows
    p.next=now+p.period+(p.parts?p.atEdge?p.hold:0:!p.index||p.index===(p.pauseAt??(p.mode===6?end-1:end))?p.hold:0)
    if(restore){p.done=true;playing.delete(e)}
-  }catch{clearText(e);e.last=-1}
+  }catch{if(e.vm)vmSleep(e);else{clearText(e);e.last=-1}}
  }
 }
 function clearText(e){
@@ -769,12 +769,12 @@ function makeHost(d,e,solar){
 }
 // Test against the actual emitting plane, not the block centre. The pole
 // mount is behind the anchor, while each solar lens projects outwards.
-function setAudience(d,e,view,restoring=false){
- const list=audience(d,e,view.face,view.depth,view.range,view.audience)
+function setAudience(d,e,view,verified){
+ const list=verified??audience(d,e,view.face,view.depth,view.range,view.audience)
  if(list===view.audience)return
  if(e.guide){
   // Keep hidden until the scheduler has resolved the current source values.
-  if(list.length&&e.pausedAt!==undefined&&!restoring){guideQueue.add(e);return}
+  if(list.length&&e.pausedAt!==undefined&&!verified){guideQueue.add(e);return}
   if(!list.length&&e.pausedAt===undefined){
    e.pausedAt=system.currentTick
    unwatchGuide(e)
@@ -808,11 +808,13 @@ function audience(d,e,face,depth,range,prev,small,current){
  const old=small?.digits
  let i=0,next,j=0,digits
  const list=current??(range<=2304?viewerCandidates(d,e):viewers)
+ if(e.vm)e.inRange=false
  for(let k=0;k<list.length;k++){
   const v=list[k]
   if(v.d!==d.id)continue
   const r2=dist(e,v.p)
   if(r2>range||range===Infinity&&r2>128*128)continue
+  if(e.vm)e.inRange=true
   const dx=v.p.x-e.x-.5,dz=v.p.z-e.z-.5
   const front=dx*x+dz*z+depth
   if(front<=.025)continue
@@ -848,9 +850,9 @@ function audience(d,e,face,depth,range,prev,small,current){
  if(!next&&prev?.length===i)return prev
  return next??prev.slice(0,i)
 }
-function refreshFaces(players,force=false){
+function refreshFaces(players,verify=false){
  let regroup=players.length!==viewers.length
- let turned=false,changed=force||audienceDirty||regroup
+ let turned=false,changed=audienceDirty||regroup
  audienceDirty=false
  for(let i=0;i<players.length;i++){
   const player=players[i],p=player.location,d=player.dimension.id,v=viewers[i]
@@ -872,7 +874,8 @@ function refreshFaces(players,force=false){
   changed=true
  }
  if(!changed){
-  if(turned)refreshPanels(true)
+  if(verify&&screens.size&&viewers.some(v=>v.rtx))refreshPanels(false)
+  else if(turned)refreshPanels(true)
   return
  }
  viewRevision++
@@ -894,13 +897,12 @@ function refreshPanels(turnOnly){
   if(turnOnly&&!e.vm)continue
   try{
    setAudience(d,e,e.panelView)
-   if(!turnOnly&&e.vm&&!e.panelView.audience.length&&vmLive.has(e)&&
-     !viewers.some(v=>v.d===d.id&&dist(e,v.p)<=16384))vmSleep(e)
+   if(!turnOnly&&e.vm&&!e.inRange&&vmLive.has(e))vmSleep(e)
   }catch{if(e.vm)vmSleep(e);else{clearText(e);e.last=-1}}
  }
 }
-function updateViewers(players){
- refreshFaces(players)
+function updateViewers(players,verify=false){
+ refreshFaces(players,verify)
  for(const e of ledHosts){
   const host=e.led
   let keep=false
@@ -1345,7 +1347,9 @@ function vmRecord(d,x,y,z,w,h,face){
  mid[k]+=(w-1)/2
  return {...mid,d,p,k,w,h,face,vm:true,id:'vb1:'+d.id+':'+[x,y,z,w,h,face].join(','),cell:cell(d,x>>7,z>>7)}
 }
+let boardRevision=-1,boardNight
 function vmIndex(e){
+ boardRevision=-1
  if(!vmCells.has(e.cell))vmCells.set(e.cell,new Set())
  vmCells.get(e.cell).add(e)
 }
@@ -1439,6 +1443,7 @@ function vmDrain(){
    e.lightIndex=(e.lightIndex+1)%n
    e.remaining--
   }
+  if(e.retryLight)boardRevision=-1
   if(!e.remaining)vmJobs.delete(e)
   if(!budget)break
  }
@@ -1452,6 +1457,7 @@ function vmBlackout(e,retain){
  }
 }
 function vmSleep(e){
+ boardRevision=-1
  wakeBoards.delete(e)
  if(e.guide)unsubscribeGuide(e)
  if(e.noticeId){dropNotice(e);e.disabled=false}
@@ -1541,7 +1547,7 @@ function vmWake(e,config,level){
    // Verify each crossed chunk on approach, not each tile on every tick.
    const verify=i=>{
     const pos=vmTile(e,i),b=e.d.getBlock(pos)
-    if(!b)return false
+    if(!b){boardRevision=-1;return false}
     if(vmMatch(b,e.face)){
      if(e.target!==undefined&&b.permutation.getState('lds:glow')!==e.target)e.target=undefined
      return true
@@ -1549,7 +1555,7 @@ function vmWake(e,config,level){
     vmRemove(e,pos);return false
    }
    for(let i=0;i<e.w;i+=16)if(!verify(i))return
-   if(e.w*e.h>1&&!verify(e.w*e.h-1))return
+   if((e.h>1||(e.w-1)%16)&&!verify(e.w*e.h-1))return
    config=JSON.parse(world.getDynamicProperty(e.id))
   }
   if(config.enabled!==false&&config.follow)config=boardNotice(e,config)
@@ -1577,6 +1583,9 @@ function vmSave(r,old,cfg){
  vmWake(r,cfg)
 }
 function vmRefresh(level){
+ if(vmLive.size)level??=fillLevel()
+ if(boardRevision===viewRevision&&(!vmLive.size||boardNight===(level===2)))return
+ boardRevision=viewRevision
  const next=new Set()
  for(const v of viewers)vmNear(v.player.dimension,v.p,e=>{
   if(!next.has(e)&&dist(e,v.p)<=128*128)next.add(e)
@@ -1587,9 +1596,11 @@ function vmRefresh(level){
  for(const e of next){
   if(e.disabled)continue
   level??=fillLevel()
+  boardNight=level===2
   if(!e.text){
    if(immediate-->0){wakeBoards.delete(e);vmWake(e,undefined,level)}
    else if(wakeBoards.size<1024){wakeBoards.add(e);ensureTimer()}
+   else boardRevision=-1
   }
   else if(e.night!==(level===2)||e.retryLight){
    e.night=level===2
@@ -1734,18 +1745,12 @@ function retryDevices(c){
  c.retry=false;c.dirty=true
 }
 function refresh(){
-  if(screens.size){
-   checkScreens()
-   // A neighbouring obstruction may change while the viewer stands still.
-   if(viewers.some(v=>v.rtx))for(const [e,d] of screens){
-    try{setAudience(d,e,e.panelView)}catch{clearText(e);e.last=-1}
-   }
-  }
+  if(screens.size)checkScreens()
   if(!cells.size&&!live.size&&!fillCells.size&&!vmCells.size)return
   const players=world.getAllPlayers()
   const level=fillCells.size?refreshFill(players):undefined
   if(!cells.size&&!live.size&&!vmCells.size)return
-  const stamp4=profileUntil>=0?Date.now():0;updateViewers(players);if(stamp4)cost.view+=Date.now()-stamp4
+  const stamp4=profileUntil>=0?Date.now():0;updateViewers(players,true);if(stamp4)cost.view+=Date.now()-stamp4
   if(vmCells.size)vmRefresh(level)
   if(!cells.size&&!live.size)return
   // No spatial changes. Keep validation and retries on their normal cadence.
@@ -1820,7 +1825,7 @@ function halt(){
   fillQueue.clear();fillCells.clear();fillNear.clear();fillView.length=0
   signLinks.clear();timingCopies.clear();waveStarts.clear()
   wakeBoards.clear();clockBoards.clear();roadBoards.clear();weatherBoards.clear();guideQueue.clear()
-  vmJobs.clear();vmCells.clear();vmLive.clear()
+  boardRevision=-1;vmJobs.clear();vmCells.clear();vmLive.clear()
   playing.clear()
   tiles.fill(undefined)
   viewers=[]
@@ -2916,8 +2921,9 @@ const wakeBoards=new Set(),guideQueue=new Set(),clockBoards=new Set(),weatherBoa
 const roadKey=id=>'ldroad1:'+id
 const getRoad=id=>readTool(roadKey(id),{id,level:0,minutes:0,meters:0})
 function saveRoad(data){
- const r=roadData(data)
- world.setDynamicProperty(roadKey(r.id),JSON.stringify(r))
+ const r=roadData(data),key=roadKey(r.id),raw=JSON.stringify(r)
+ if(world.getDynamicProperty(key)===raw)return
+ world.setDynamicProperty(key,raw)
  for(const e of roadBoards.get(r.id)??[])guideQueue.add(e)
 }
 system.afterEvents?.scriptEventReceive?.subscribe(({id,message,sourceEntity:p})=>{
@@ -2931,7 +2937,11 @@ world.afterEvents.weatherChange?.subscribe(ev=>{
  for(const e of weatherBoards)if(weatherKey(e.d.id)===key)guideQueue.add(e)
 })
 function unwatchGuide(e){
- clockBoards.delete(e);weatherBoards.delete(e);guideQueue.delete(e)
+ clockBoards.delete(e);guideQueue.delete(e)
+ detachSources(e)
+}
+function detachSources(e){
+ weatherBoards.delete(e)
  for(const id of e.roadIds??[]){
   const set=roadBoards.get(id)
   set?.delete(e)
@@ -2944,41 +2954,51 @@ function unsubscribeGuide(e){
 }
 function subscribeGuide(e,g){
  e.guide=g
- e.roadIds=new Set(g.items.flatMap(s=>s.roads??[]))
  e.slot=g.auto?g.items.findIndex(s=>s.on):g.current
  e.until=system.currentTick+20*g.items[e.slot].seconds
  watchGuide(e,g)
 }
 function watchGuide(e,g){
- for(const id of e.roadIds){
+ attachSources(e,g)
+ if(g.auto||g.event||g.items[e.slot].type===7)clockBoards.add(e)
+}
+function attachSources(e,g){
+ const item=g.items[e.slot]
+ e.roadIds=item.roads
+ for(const id of e.roadIds??[]){
   if(!roadBoards.has(id))roadBoards.set(id,new Set())
   roadBoards.get(id).add(e)
  }
- if(g.items.some(s=>s.type===8)||g.weather)weatherBoards.add(e)
- if(g.auto||g.event||g.items[e.slot].type===7)clockBoards.add(e)
+ if(item.type===8||g.weather)weatherBoards.add(e)
 }
 function resumeGuide(e){
  if(e.pausedAt===undefined){updateGuide(e);return}
  const view=e.panelView
- if(!view||!audience(e.d,e,view.face,view.depth,view.range,view.audience).length)return
+ const list=view&&audience(e.d,e,view.face,view.depth,view.range,view.audience)
+ if(!list?.length)return
  const delta=system.currentTick-e.pausedAt
  e.until+=delta
  for(const a of e.animations??[])a.next+=delta
  e.pausedAt=undefined
  watchGuide(e,e.guide)
  updateGuide(e)
- if(e.panelView===view)setAudience(e.d,e,view,true)
+ if(e.panelView===view)setAudience(e.d,e,view,list)
 }
 function boardTasks(){
  const now=system.currentTick
  if(now%20===0)for(const e of clockBoards){
   const g=e.guide
   if(g.auto&&now>=e.until){
+   const old=e.slot
    for(let i=0;i<g.items.length;i++){e.slot=(e.slot+1)%g.items.length;if(g.items[e.slot].on)break}
    e.until=now+g.items[e.slot].seconds*20
-   guideQueue.add(e)
+   if(old!==e.slot){detachSources(e);attachSources(e,g);guideQueue.add(e)}
   }
-  if(g.event||g.items[e.slot].type===7)guideQueue.add(e)
+  if(g.event&&g.end&&g.end<=Date.now()){
+   g.event=0
+   guideQueue.add(e)
+   if(!g.auto&&g.items[e.slot].type!==7)clockBoards.delete(e)
+  }else if(g.event||g.items[e.slot].type===7)guideQueue.add(e)
  }
  let budget=16
  for(const e of guideQueue){
@@ -2987,9 +3007,10 @@ function boardTasks(){
   if(!--budget)return
   if(budget===4&&wakeBoards.size)break
  }
+ let level
  for(const e of wakeBoards){
   wakeBoards.delete(e)
-  if(!e.text&&!e.disabled&&vmCells.get(e.cell)?.has(e)&&viewers.some(v=>v.d===e.d.id&&dist(e,v.p)<=16384))vmWake(e)
+  if(!e.text&&!e.disabled&&vmCells.get(e.cell)?.has(e)&&viewers.some(v=>v.d===e.d.id&&dist(e,v.p)<=16384))vmWake(e,undefined,level??=fillLevel())
   if(!--budget)return
  }
  if(!screens.size&&!live.size&&!wakeBoards.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
@@ -3110,8 +3131,7 @@ function advanceZones(){
 }
 function updateGuide(e){
  const s=guideState(e)
- if(e.guideSlot===e.slot&&s===e.guide.items[e.slot]&&s.type!==9&&e.guideKey===s)return
- const key=s===e.guide.items[e.slot]&&s.type!==9?s:JSON.stringify(s)
+ const key=s===e.guide.items[e.slot]?s:JSON.stringify(s)
  if(e.guideKey===key)return
  if(e.text&&e.guideSlot===e.slot&&s.type===5&&e.guideType===5&&s.msg.length===e.guideMsg?.length){
   writeRow(e.text[0],(s.msg.includes('红灯')?'§c':s.msg.includes('绿灯')?'§a':'§e')+s.msg)
