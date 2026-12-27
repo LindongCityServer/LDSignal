@@ -1,7 +1,7 @@
 import {DebugLine,DebugCircle,DebugText,debugDrawer} from '@minecraft/debug-utilities'
 import {world,system} from '@minecraft/server'
 import {CustomForm,ObservableString,ObservableBoolean,ObservableNumber} from '@minecraft/server-ui'
-import {roadLevels,boardTypes,laneMarks,incidents,cleanLabel,roadData,timeRanges,timeOn,routeAdvice,signalLabel,marqueePlan,driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
+import {styledRows,roadLevels,boardTypes,laneMarks,incidents,cleanLabel,roadData,timeRanges,timeOn,routeAdvice,signalLabel,marqueePlan,driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
 
 // One item, two axes. Set orientation before placement, with no later updates.
 system.beforeEvents.startup.subscribe(({blockComponentRegistry})=>{
@@ -355,7 +355,7 @@ function advanceCaptions(now){
   p.index=restore?end-1:(p.index+1)%p.count
   const rows=p.chars?columnRows(p,p.index):captionFrame(p,p.index)
   try{
-   for(let i=0;i<rows.length;i++)if(rows[i]!==p.rows[i])writeRow(e.text[i],p.color+(rows[i]||' '))
+   for(let i=0;i<rows.length;i++)if(rows[i]!==p.rows[i])writeRow(e.text[i],p.color+((p.paint?p.paint(rows[i],p.color):rows[i])||' '))
    if(e.vm&&p.mode===6)vmLight(e,rows.some(Boolean))
    p.rows=rows
    p.next=now+p.period+(p.parts?p.atEdge?p.hold:0:!p.index||p.index===(p.pauseAt??(p.mode===6?end-1:end))?p.hold:0)
@@ -1512,6 +1512,8 @@ function vmRender(e,cfg){
  const reserved=combined?1.14*e.h:0
  if(cfg.style===6)cfg=combined?{...cfg,style:0,mode:1,full:false,pages:undefined,rows:[cfg.rows[0]]}:{...cfg,style:3}
  const {mode=0,color=0,speed=1,hold=0,loop=true,style=0}=cfg
+ const rich=!style&&cfg.styles?.length?styledRows([cfg.rows,...(cfg.pages??[])],cfg.styles):undefined
+ if(rich)cfg={...cfg,rows:rich.pages[0],pages:cfg.pages?rich.pages.slice(1):undefined}
  const pages=!style&&cfg.pages?[cfg.rows,...cfg.pages].filter(pair=>pair.some(Boolean)).map(pair=>pair.map(s=>s.replace(/\u3000/g,' '))):null
  const rows=(pages?.[0]??cfg.rows).filter(Boolean).map(s=>s.replace(/\u3000/g,' '))
  const arrow=style===1||style===4||style===5
@@ -1521,7 +1523,7 @@ function vmRender(e,cfg){
  const cycle=pages?.length>1
  const full=!style&&cfg.full
  const banner=!style&&(mode===1||mode===2)&&(full||(pages??[rows]).every(pair=>pair.filter(Boolean).length===1))
- const plan=banner?marqueePlan(pages??[rows],mode,speed,hold,loop,e.w-reserved,e.h,full):full?fullPlan(pages??[rows],mode,speed,hold,loop,Math.max(1,Math.min(64,Math.floor(1.13*e.w/e.h)))):cycle?playlist(pages,mode,speed,hold,loop,cols):!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
+ const plan=banner?marqueePlan(pages??[rows],mode,speed,hold,loop,e.w-reserved,e.h,full,rich?.glyphs):full?fullPlan(pages??[rows],mode,speed,hold,loop,Math.max(1,Math.min(64,Math.floor(1.13*e.w/e.h)))):cycle?playlist(pages,mode,speed,hold,loop,cols):!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
  const lines=style===3?[]:style?[symbols[style]]:plan?captionFrame(plan,0):rows
  e.hue=style?(style===2||style===3?1:3):color+1
  const tint=vmColors[e.hue-1]
@@ -1531,11 +1533,11 @@ function vmRender(e,cfg){
  e.text=[]
  e.panelView={face:e.face,depth,range:Infinity,parts:e.text}
  screens.set(e,e.d)
- if(plan&&(!full||plan.count>1))e.playback=Object.assign(plan,{index:0,remaining:plan.period+hold*20,color:tint,rows:lines})
+ if(plan&&(!full||plan.count>1))e.playback=Object.assign(plan,{index:0,remaining:plan.period+hold*20,color:tint,paint:rich?.paint,rows:lines})
  for(const [i,line] of lines.entries()){
   const size=scale
   const y=e.y+.5+(arrow ? .107 : .096)*size+(style?0:(lines.length-1-2*i)*.218*e.h)
-  addSignRow(e.d,e,e.face,x,z,depth,y,size,arrow ? line : tint+(line||' '),arrow,reserved/2)
+  addSignRow(e.d,e,e.face,x,z,depth,y,size,arrow ? line : tint+((rich?rich.paint(line,tint):line)||' '),arrow,reserved/2)
  }
  if(combined||style===3)addLimit(e,String(cfg.limit),combined?(reserved-e.w)/2:0)
  setAudience(e.d,e,e.panelView)
@@ -1708,6 +1710,7 @@ async function vmPanel(p,b){
    }catch(err){p.sendMessage(String(err))}
   })
  }
+ const readStyles=textStyles(f,colored,cfg.styles,()=>style()===6?[top()]:[top(),bottom(),...(multi.getData()?pages.flat().map(get=>get()):[])],color,[top.source,bottom.source,color.source,multi,choice,...pages.flat().map(get=>get.source)])
  function saveBoard(one=false){
   if(!Number.isInteger(style())||style()<0||style()>6||!Number.isInteger(mode())||mode()<0||mode()>6)throw Error('请重新选择显示内容和播放方式。')
   const rows=style()===6?[hint(),'']:[top(),bottom()]
@@ -1721,9 +1724,10 @@ async function vmPanel(p,b){
    if(old)vmForget(old)
    return
   }
+  const styles=readStyles()
   const target=one?vmScan(b,false,true).r:r
   if(one&&old)vmRemove(old,b.location)
-  vmSave(target,one?undefined:old,{guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
+  vmSave(target,one?undefined:old,{styles,guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
   p.sendMessage('已保存 '+target.w+' × '+target.h+' 情报板。'+(signal&&!cfg.follow?'请在控制箱的情报板联动中点选此屏。':''))
  }
  button('智能模板与轮播',()=>nextForm(p,()=>guideMenu(p,b)))
@@ -1912,11 +1916,13 @@ const labels=['南北 · 主灯','南北 · 左转','南北 · 右转','南北 �
 function dropdown(f,label,options,selected,visible){
  const v=new ObservableNumber(Math.max(0,selected),{clientWritable:true})
  f.dropdown(label,v,options.map((label,value)=>({label,value})),visible?{visible}:{})
- return ()=>{
+ const get=()=>{
   const i=v.getData()
   if(!Number.isInteger(i)||i<0||i>=options.length)throw Error('请重新选择'+label)
   return i
  }
+ get.source=v
+ return get
 }
 function validBox(c){
  return boxes.get(c.id)===c&&c.d.getBlock(c.p)?.typeId===(c.solar?solarId:cabinetTypes[Number(!!c.large)])
@@ -2278,7 +2284,7 @@ function boardNotice(e,cfg){
  }
  if(n===3)return {...cfg,enabled:false}
  const text=m.messages?.[n]||reportText[n]
- return {...cfg,guide:undefined,pages:undefined,style:0,rows:[text,''],color:n===1?1:n===4?5:0,mode:0}
+ return {...cfg,styles:undefined,guide:undefined,pages:undefined,style:0,rows:[text,''],color:n===1?1:n===4?5:0,mode:0}
 }
 function signAspect(c,g){
  if(!c?.frames||!live.has(c))return 0
@@ -2288,7 +2294,7 @@ function signAspect(c,g){
 function signalContent(e,c){
  const cfg=e.signalConfig,n=e.aspect=signAspect(c,cfg.signal.group)
  const msg=cfg.signal.texts[n-1]
- return msg?{...cfg,rows:cfg.mode||cfg.full?[msg]:captionRows(msg),style:0,pages:undefined,color:n-1}:{enabled:false}
+ return msg?{...cfg,styles:undefined,rows:cfg.mode||cfg.full?[msg]:captionRows(msg),style:0,pages:undefined,color:n-1}:{enabled:false}
 }
 function syncSignals(c){
  const linked=signLinks.get(c.id)
@@ -3137,7 +3143,7 @@ function updateGuide(e){
   writeRow(e.text[0],(s.msg.includes('红灯')?'§c':s.msg.includes('绿灯')?'§a':'§e')+s.msg)
  }else{
   clearText(e)
-  if(s.type>=10&&s.type<=12)vmRender(e,{rows:[s.msg,s.bottom],mode:s.type===11?5:s.motion,style:s.type===12?6:0,limit:String(s.limit),color:s.color,full:s.type===11,speed:s.speed})
+  if(s.type>=10&&s.type<=12)vmRender(e,{styles:s.styles,rows:[s.msg,s.bottom],mode:s.type===11?5:s.motion,style:s.type===12?6:0,limit:String(s.limit),color:s.color,full:s.type===11,speed:s.speed})
   else renderGuide(e,s)
  }
  e.guideType=s.type;e.guideMsg=s.msg;e.guideSlot=e.slot;e.guideKey=key
@@ -3160,7 +3166,9 @@ function boardForm(p,b,title){
  function input(name,value='',visible){
   const v=new ObservableString(String(value),{clientWritable:true})
   f.textField(name,v,visible?{visible}:{})
-  return ()=>v.getData().trim()
+  const get=()=>v.getData().trim()
+  get.source=v
+  return get
  }
  function flag(name,value,visible){
   const v=new ObservableBoolean(!!value,{clientWritable:true})
@@ -3276,6 +3284,7 @@ function slotMenu(p,b,g,i){
   const play=dropdown(f,name+'播放',['固定','左滚','右滚','翻页'],part.play??0,custom)
   return ()=>({source:source(),msg:cleanLabel(text(),source()===2?16:64),weight:weight(),color:tint(),align:align(),zoom:zoom(),pad:pad(),play:play()})
  })
+ const readStyles=textStyles(f,show(10,11,12),s.styles,()=>type.getData()===11?[msg(),bottom()]:[msg()],color,[type,msg.source,bottom.source,color.source])
  const back=()=>nextForm(p,()=>guideMenu(p,b,g))
  function save(move){
   const t=type.getData(),v={type:t,on:on.getData(),seconds:seconds()}
@@ -3303,7 +3312,7 @@ function slotMenu(p,b,g,i){
    if(!v.msg&&t!==8)throw Error('请输入提示文字。')
    v.bottom=t===11?cleanLabel(bottom(),128):''
    if([8,12,13].includes(t))v.limit=limit()
-   v.motion=motion();v.color=color();v.speed=speed()
+   v.motion=motion();v.color=color();v.speed=speed();v.styles=readStyles()
   }
   g.items[i]=v
   if(move){
@@ -3322,4 +3331,61 @@ function slotMenu(p,b,g,i){
  }
  button('取消',back)
  return f.show()
+}
+
+// Native DDUI. Plain text stays editable by older versions. The preview is private.
+function textStyles(f,visible,initial,inputs,base,watch=[]){
+ const enabled=new ObservableBoolean(!!initial?.length,{clientWritable:true})
+ const count=new ObservableNumber(Math.max(0,(initial?.length??0)-1),{clientWritable:true})
+ const expanded=new ObservableBoolean(false)
+ const menu=(name,v,items,show)=>f.dropdown(name,v,items.map((label,value)=>({label,value})),{visible:show})
+ f.toggle('局部样式',enabled,{visible})
+ f.label('输入原文中的词组。每行单独计次，后面的设置优先。留空跳过。',{visible:expanded})
+ menu('样式数量',count,['1 组','2 组','3 组','4 组'],expanded)
+ const rules=Array.from({length:4},(_,i)=>{
+  const r=initial?.[i],name=(i+1)+' · ',show=new ObservableBoolean(false)
+  const word=new ObservableString(r?.word??'',{clientWritable:true})
+  const which=new ObservableNumber(r?.which??0,{clientWritable:true})
+  const color=new ObservableNumber(r?.color??0,{clientWritable:true})
+  const bold=new ObservableBoolean(!!r?.bold,{clientWritable:true})
+  f.textField(name+'文字',word,{visible:show})
+  menu(name+'应用位置',which,['全部匹配','第 1 次','第 2 次','第 3 次','第 4 次'],show)
+  menu(name+'颜色',color,['跟随原色','红','黄','绿','白','青','橙'],show)
+  f.toggle(name+'粗体',bold,{visible:show})
+  return {show,word,which,color,bold}
+ })
+ function read(){
+  if(!enabled.getData()||!visible.getData())return
+  const n=count.getData()
+  if(!Number.isInteger(n)||n<0||n>3)throw Error('请重新选择样式数量。')
+  const result=[]
+  for(const a of rules.slice(0,n+1)){
+   const word=a.word.getData().replace(/\u3000/g,' ').trim()
+   if(!word)continue
+   const which=a.which.getData(),color=a.color.getData(),bold=a.bold.getData()
+   if(Array.from(word).length>128||/[§\x00-\x1f]/.test(word))throw Error('词组最多 128 字，不能带格式码。')
+   if(!Number.isInteger(which)||which<0||which>4||!Number.isInteger(color)||color<0||color>6||typeof bold!=='boolean')throw Error('请重新选择样式。')
+   result.push({word,which,color,bold})
+  }
+  return result.length?result:undefined
+ }
+ const preview=new ObservableString('')
+ f.label(preview,{visible:expanded})
+ function update(){
+  const on=visible.getData()&&enabled.getData()
+  expanded.setData(on)
+  rules.forEach((r,i)=>r.show.setData(on&&i<=count.getData()))
+  if(!on)return
+  try{
+   const rows=inputs().filter(Boolean)
+   if(!rows.length){preview.setData('请先输入正文。');return}
+   if(rows.some(s=>/[§\x00-\x1f]/.test(s)||Array.from(s).length>128))throw Error('请检查正文长度和格式。')
+   const fmt=styledRows([rows],read()),tint=vmColors[base()]
+   const lines=fmt?fmt.pages[0].map(s=>tint+fmt.paint(s,tint)+'§r'):rows.map(s=>tint+s+'§r')
+   preview.setData((fmt?'样式预览':'未匹配到文字，检查词组和应用位置')+'\n'+lines.join('\n'))
+  }catch(err){preview.setData(String(err))}
+ }
+ for(const v of [visible,enabled,count,...watch,...rules.flatMap(r=>[r.word,r.which,r.color,r.bold])])v.subscribe(update)
+ update()
+ return read
 }

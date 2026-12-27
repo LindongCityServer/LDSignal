@@ -951,6 +951,27 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  fields[0].v=0;assert(fields[7].visible.v&&fields[1].v==='这么近那么美')
  fields[5].v=false;action('保存整屏')
  assert.deepEqual(lines(),['§c这么近那么美','§c周末到江北'])
+ await edit(banner);action('清空整屏')
+ // Native text editor: actual panel inputs, preview, validation, persistence and shape reuse.
+ await edit(banner)
+ fields[1].v='前方施工，请减速慢行，施工结束'
+ fields[4].v=3
+ fields[26].v=true;fields[27].v=1
+ fields[28].v='施工';fields[29].v=1;fields[30].v=1;fields[31].v=true
+ fields[32].v='减速';fields[34].v=2
+ const expected='§f前方§r§c§l施工§r§f，请§r§e减速§r§f慢行，施工结束'
+ assert(formLabels.some(x=>x?.v?.includes(expected)))
+ fields[28].v='§l';action('保存整屏');assert.equal(records.size,0)
+ fields[28].v='施工';action('保存整屏')
+ assert.equal(shapes.size,1)
+ assert.deepEqual(lines(),[expected])
+ await edit(banner);assert.equal(fields[26].v,true);assert.equal(fields[31].v,true)
+ assert.equal(fields[28].v,'施工')
+ fields[26].v=false;action('保存整屏')
+ assert.deepEqual(lines(),['§f前方施工，请减速慢行，施工结束'])
+ await edit(banner);action('清空整屏')
+ console.log('PASS rich DDUI, preview, unsafe input, reopen and disable')
+
  await edit(banner);action('智能模板与轮播')
  fields[1].v=true
  for(let j=0;j<10;j++){

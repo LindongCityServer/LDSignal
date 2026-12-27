@@ -361,7 +361,7 @@ export function demandFrame(plan,a,t,out){
 
 // One fixed scale per screen. Build the horizontal window limits only when the
 // message changes. Values are approximate Minecraft advances in CJK cells.
-export function marqueePlan(pages,mode,speed,hold,loop,w,h,full){
+export function marqueePlan(pages,mode,speed,hold,loop,w,h,full,glyphs){
  const width=Math.min(64,Math.max(full?1:2,3.91*w/(3.55*h)))
  const parts=[]
  for(const page of pages)for(const line of page){
@@ -369,11 +369,15 @@ export function marqueePlan(pages,mode,speed,hold,loop,w,h,full){
   if(!chars.length)continue
   const continuous=loop&&!full&&pages.length===1
   const tape=continuous?[...chars,' ',' ',...chars]:chars
-  const widths=tape.map(ch=>/[ ilI.,:;!|']/.test(ch)?.42:/[0-9A-Za-z+\-_/()]/.test(ch)?.66:1)
+  const widths=tape.map(token=>{
+   const glyph=glyphs?.get(token),ch=glyph?.ch??token
+   const advance=/[ ilI.,:;!|']/.test(ch)?.42:/[0-9A-Za-z+\-_/()]/.test(ch)?.66:1
+   return advance+(glyph?.style[1]==='l'?.08:0)
+  })
   const windows=[]
   let end=0,used=0
   for(let start=0;start<chars.length;start++){
-   while(end<chars.length&&end-start<64&&used+widths[end]<=width+1e-8)used+=widths[end++]
+   while(end<chars.length&&end-start<64&&(end===start||used+widths[end]<=width+1e-8))used+=widths[end++]
    windows.push([start,end])
    if(end===chars.length)break
    used-=widths[start]
@@ -384,7 +388,7 @@ export function marqueePlan(pages,mode,speed,hold,loop,w,h,full){
    // the last complete window so the end of the sentence is visible first.
    for(let start=last+1;start<chars.length+2;start++){
     used-=widths[start-1]
-    while(end<tape.length&&end-start<Math.min(64,chars.length+2)&&used+widths[end]<=width+1e-8)used+=widths[end++]
+    while(end<tape.length&&end-start<Math.min(64,chars.length+2)&&(end===start||used+widths[end]<=width+1e-8))used+=widths[end++]
     windows.push([start,end])
    }
    if(mode===2)windows.push(...windows.splice(0,last+1))
@@ -441,4 +445,58 @@ export function signalLabel(c,g){
  const sec=n<=159?n:n>=160&&n<=318?n-159:n>=322&&n<=324?n-321:0
  const waiting=c.call&&(c.call.mask&(1<<g))&&!(c.call.walk&(1<<g))
  return waiting?'行人等待':['','前方红灯','前方黄灯','前方绿灯'][aspect]+(sec&&!c.plan?.smart&&!c.mode?' '+sec+'秒':'')
+}
+
+// Keep the playback engine in visible characters. Only the draw boundary emits § codes.
+// A private token stands for one styled code point, never for a particular position.
+export function styledRows(pairs,rules){
+ if(!rules?.length)return
+ const glyphs=new Map(),tokens=new Map(),source=pairs.flat().join('\n')
+ let next=0xe000
+ function encode(line){
+  const marks=[]
+  for(const {word,which,color,bold} of rules){
+   if(!word||!Number.isInteger(color)||color<0||color>6)continue
+   let at=0,n=0
+   while((at=line.indexOf(word,at))!==-1){
+    n++
+    if(!which||n===which){
+     const code=String(color)+(bold?'l':'')
+     for(let j=at;j<at+word.length;j++)marks[j]=code
+    }
+    at+=word.length
+   }
+  }
+  if(!marks.length)return line
+  let out='',i=0
+  for(const ch of line){
+   const style=marks[i];i+=ch.length
+   if(!style){out+=ch;continue}
+   const key=style+':'+ch
+   let token=tokens.get(key)
+   if(!token){
+    while(source.includes(String.fromCharCode(next)))next++
+    token=String.fromCharCode(next++)
+    tokens.set(key,token)
+    glyphs.set(token,{ch,style})
+   }
+   out+=token
+  }
+  return out
+ }
+ const pages=pairs.map(pair=>pair.map(encode))
+ if(!glyphs.size)return
+ function paint(line,base){
+  let previous='',out=''
+  for(const ch of line){
+   const glyph=glyphs.get(ch),style=glyph?.style??''
+   if(style!==previous){
+    out+='§r'+(Number(style[0])?'§'+'ceafb6'[Number(style[0])-1]:base)+(style[1]==='l'?'§l':'')
+    previous=style
+   }
+   out+=glyph?.ch??ch
+  }
+  return out+(previous?'§r':'')
+ }
+ return {pages,paint,glyphs}
 }

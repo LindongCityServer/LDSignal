@@ -525,3 +525,29 @@ console.log('Timer filters, final-nine option and pedestrian column states passe
  }
  console.log('PASS manual roads, unknown and closed, business days, midnight, signal and demand')
 }
+
+
+// Formatting must not alter code point boundaries, left/right windows or page count.
+{
+ const rules=[{word:'施工',color:1,bold:true,which:2},{word:'A🚦',color:2,bold:false,which:0}]
+ const msg='施工A🚦施工A🚦\ue000'
+ const rich=lib.styledRows([[msg]],rules)
+ const line=rich.pages[0][0]
+ assert.equal(Array.from(line).length,Array.from(msg).length)
+ assert.equal(rich.paint(line,'§f'),'施工§r§eA🚦§r§c§l施工§r§eA🚦§r§f\ue000')
+ assert.equal(lib.styledRows([[msg]],[]),undefined)
+ assert.equal(lib.styledRows([['普通文字']],rules),undefined)
+ const plain=s=>s.replace(/§./g,'')
+ for(let mode=1;mode<=6;mode++)for(let n=1;n<=10;n++)for(const loop of [true,false]){
+  const a=lib.boardPlan(line,[mode,1,0,loop],n),b=lib.boardPlan(msg,[mode,1,0,loop],n)
+  assert.equal(a.count,b.count)
+  for(let i=0;i<a.count;i++)assert.deepEqual(lib.captionFrame(a,i).map(s=>plain(rich.paint(s,'§b'))),lib.captionFrame(b,i))
+ }
+ for(const mode of [1,2])for(const full of [true,false])for(const loop of [true,false]){
+  const plan=lib.marqueePlan(rich.pages,mode,1,0,loop,1,1,full,rich.glyphs)
+  const frames=Array.from({length:plan.count},(_,i)=>rich.paint(lib.captionFrame(plan,i)[0],'§b'))
+  assert(frames.some(f=>f.includes('§l工')))
+  assert(frames.every(f=>!f.includes('�')))
+ }
+ console.log('PASS styled glyphs, private characters, repeated phrases and 120 playback cases')
+}
