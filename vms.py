@@ -39,7 +39,7 @@ def vms(root,put,blocks,names,perms,terrain):
     def cube(origin,size,index):
         uv={f:dict(uv=[13,11 if index else 3],uv_size=[2,2]) for f in 'north south east west up down'.split()}
         return dict(origin=origin,size=size,uv=uv)
-    front=cube([-8,0,5.5],[16,16,2.5],0)
+    front=cube([-8,0,6.0],[16,16,2.0],0)
     front['uv']['north']=dict(uv=[1,1],uv_size=[10,10])
     post=cube([-1,7,8],[2,2,6.625],6)
     post['uv'].pop('north')

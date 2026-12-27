@@ -347,7 +347,7 @@ function advanceCaptions(now){
   p.index=restore?end-1:(p.index+1)%p.count
   const rows=p.chars?columnRows(p,p.index):captionFrame(p,p.index)
   try{
-   for(let i=0;i<rows.length;i++)if(rows[i]!==p.rows[i])e.text[i].setText(p.color+(rows[i]||' '))
+   for(let i=0;i<rows.length;i++)if(rows[i]!==p.rows[i])writeRow(e.text[i],p.color+(rows[i]||' '))
    if(e.vm&&p.mode===6)vmLight(e,rows.some(Boolean))
    p.rows=rows
    p.next=now+p.period+(p.parts?p.atEdge?p.hold:0:!p.index||p.index===(p.pauseAt??(p.mode===6?end-1:end))?p.hold:0)
@@ -359,6 +359,7 @@ function clearText(e){
  if(e)clearLED(e)
  if(!e?.text)return
  for(const text of e.text){
+  clearCopies(text)
   try{text.remove()}catch{
   try{debugDrawer.removeShape(text)}catch(err){
    try{text.setText('')}catch{}
@@ -416,15 +417,48 @@ function orientText(text,face){
  text.useRotation=true
  text.rotation={x:0,y:textYaw[face],z:0}
  text.depthTest=true
- // South and east can lose the glyph pass to client culling.
- // audience() still excludes rear viewers, independently of rasterization.
- if("textBackfaceVisible" in text)text.textBackfaceVisible=face===2||face===3
+ // Keep glyphs two-sided on all axes. audience() filters rear viewers.
+ if("textBackfaceVisible" in text)text.textBackfaceVisible=true
  if("backfaceVisible" in text)text.backfaceVisible=false
  text.backgroundColorOverride={red:0,green:0,blue:0,alpha:0}
 }
+// Give each client a separate DebugText. Multi-recipient shapes can vanish on BDS.
+const rowsByShape=new WeakMap()
+function clearCopies(text){
+ const row=rowsByShape.get(text)
+ if(!row)return
+ for(const copy of row.copies){
+  try{debugDrawer.removeShape(copy)}catch{try{copy.setText('')}catch{}}
+ }
+ row.copies.length=0
+}
+function writeRow(text,line){
+ const row=rowsByShape.get(text)
+ text.setText(line)
+ if(!row)return
+ row.line=line
+ for(const copy of row.copies)copy.setText(line)
+}
+function showRow(text,list){
+ const row=rowsByShape.get(text)
+ text.visibleTo=list.length>1?[list[0]]:list
+ if(!row)return
+ clearCopies(text)
+ for(let i=1;i<list.length;i++){
+  const copy=new DebugText(row.loc,row.line)
+  orientText(copy,row.face)
+  copy.scale=text.scale
+  copy.defaultVisibleToAll=false
+  copy.visibleTo=[list[i]]
+  debugDrawer.addShape(copy,row.loc.dimension)
+  row.copies.push(copy)
+ }
+}
 function addSignRow(d,e,face,x,z,depth,y,scale,line,icon=false){
    const shift=(icon?-.025:.012)*scale
-   const text=new DebugText({dimension:d,x:e.x+.5-x*depth+z*shift,y,z:e.z+.5-z*depth-x*shift},line)
+   const loc={dimension:d,x:e.x+.5-x*depth+z*shift,y,z:e.z+.5-z*depth-x*shift}
+   const text=new DebugText(loc,line)
+   rowsByShape.set(text,{loc,line,face,copies:[]})
    orientText(text,face)
    text.scale=scale
    e.text.push(text)
@@ -472,8 +506,9 @@ function drawText(d,b,e,n){
   setAudience(d,e,e.panelView)
  }else{
   for(const [i,text] of e.text.entries()){
-   text.setText(color+(rows[i]||' '))
+   writeRow(text,color+(rows[i]||' '))
    text.scale=scale
+   for(const copy of rowsByShape.get(text).copies)copy.scale=scale
   }
  }
  if(plan)resumeCaption(e)
@@ -588,7 +623,7 @@ function dropLED(host,k){
  const slot=host.faces?k:k===0?'lamp':'number'
  const part=host[slot]
  if(!part)return
- try{part.text.remove()}catch{try{debugDrawer.removeShape(part.text)}catch{}}
+ clearCopies(part.text);try{part.text.remove()}catch{try{debugDrawer.removeShape(part.text)}catch{}}
  host[slot]=undefined
 }
 // Only first creation of a redundant countdown, never the physical signal.
@@ -693,7 +728,7 @@ function syncFace(d,e,host,face,solar){
   const target=digit?host.digits:list
   if(target===(digit?oldDigits:prev))continue
   if(!target.length)dropLED(host,k)
-  else part.text.visibleTo=target
+  else showRow(part.text,target)
  }
  return (!prev?.length&&list.length>0)||(small&&!oldDigits?.length&&host.digits.length>0)
 }
@@ -709,7 +744,7 @@ function makeHost(d,e,solar){
 function setAudience(d,e,view){
  const list=audience(d,e,view.face,view.depth,view.range,view.audience)
  if(list===view.audience)return
- for(const text of view.parts)text.visibleTo=list
+ for(const text of view.parts)showRow(text,list)
  view.audience=list
  if(e.playback)resumeCaption(e)
 }
@@ -737,7 +772,7 @@ function audience(d,e,face,depth,range,prev,small,current){
   const v=list[k]
   if(v.d!==d.id)continue
   const r2=dist(e,v.p)
-  if(r2>range)continue
+  if(r2>range||range===Infinity&&r2>128*128)continue
   const dx=v.p.x-e.x-.5,dz=v.p.z-e.z-.5
   const front=dx*x+dz*z+depth
   if(front<=.025)continue
@@ -820,7 +855,7 @@ function glyph(host,e,slot,face,h,code,width,solar=false){
  const field=solar?slot:slot===0?'lamp':'number'
  const prev=host[field]
  if(prev&&prev.face===face&&prev.h===h&&prev.scale===scale){
-  if(prev.code!==code){prev.text.setText(String.fromCharCode(code));prev.code=code}
+  if(prev.code!==code){writeRow(prev.text,String.fromCharCode(code));prev.code=code}
   return
  }
  if(prev)dropLED(host,slot)
@@ -832,7 +867,8 @@ function glyph(host,e,slot,face,h,code,width,solar=false){
  text.scale=scale
  const part={text,face,h,scale,code}
  text.defaultVisibleToAll=false
- text.visibleTo=solar?host.faces[face]:slot===1?(host.digits??host.audience):host.audience
+ rowsByShape.set(text,{loc,line:String.fromCharCode(code),face,copies:[]})
+ showRow(text,solar?host.faces[face]:slot===1?(host.digits??host.audience):host.audience)
  debugDrawer.addShape(text,d)
  host[field]=part
 }

@@ -153,7 +153,7 @@ await click(-1107)
 assert.deepEqual(fields.slice(1,7).map(f=>f.v),['请按信号通行','','停止进入','待行区','左转进入','待行区'])
 fields[1].v='请按信号通行';fields[2].v='1111';action('保存')
 const [top,bottom]=screenShapes()
-assert(screenShapes().every(s=>s.depthTest&&s.textBackfaceVisible===(s.rotation.y===180||s.rotation.y===-90)&&!s.backfaceVisible))
+assert(screenShapes().every(s=>s.depthTest&&s.textBackfaceVisible===true&&!s.backfaceVisible))
 assert.equal(screenShapes().length,2)
 assert.equal(top.line,'§c请按信号通行');assert.equal(bottom.line,'§c1111')
 assert.equal(top.p.x,bottom.p.x);assert.equal(top.p.z,bottom.p.z)
@@ -211,7 +211,7 @@ for(const [players,expected] of [[[watcher,rear],[watcher]],[[rear],[]],[[rear,w
   assert.deepEqual(shape.visibleTo,expected)
  }
 }
-assert([...shapes].every(s=>s.depthTest&&s.textBackfaceVisible===(s.rotation.y===180||s.rotation.y===-90)&&!s.backfaceVisible))
+assert([...shapes].every(s=>s.depthTest&&s.textBackfaceVisible===true&&!s.backfaceVisible))
 assert([...shapes].some(s=>s.line.charCodeAt(0)===0xea00+70))
 api.illuminate(d,unit,0);assert.equal(shapes.size,0)
 unit.kind=6;api.illuminate(d,unit,327)
@@ -231,7 +231,7 @@ const distant=atDistance(36)
 api.updateViewers([distant]);api.illuminate(d,unit,45)
 assert.equal(shapes.size,1)
 api.updateViewers([watcher,distant])
-assert.equal(shapes.size,2)
+assert.equal(shapes.size,3)
 const currentDigit=[...shapes].find(t=>t.line.charCodeAt(0)===0xea00+45)
 assert.deepEqual(currentDigit.visibleTo,[watcher])
 watcher.location={...atDistance(25).location};api.updateViewers([watcher])
@@ -307,7 +307,7 @@ for(const graphicsMode of ['RayTraced','Simple'])for(const [face,name] of ['nort
   for(const t of shapes){
    assert.deepEqual(t.visibleTo,[front])
    assert(t.depthTest)
-   assert.equal(t.textBackfaceVisible,name==="south"||name==="east")
+   assert.equal(t.textBackfaceVisible,true)
    assert.equal(t.backfaceVisible,false)
    const yaw=t.rotation.y*Math.PI/180
    assert(Math.abs(-Math.sin(yaw)-x)<1e-8&&Math.abs(-Math.cos(yaw)-z)<1e-8)
@@ -524,7 +524,10 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  assert.equal(api.playing.size,0);tick(125)
  assert.deepEqual(line(),['§a二三四五六七'])
  player.location=front;api.updateViewers([player,{dimension:d,location:front}])
- assert.equal(original.visibleTo.length,2)
+ assert.equal(original.visibleTo.length,1)
+ assert.equal(screenShapes().length,2)
+ assert.notEqual(screenShapes()[1].visibleTo[0],original.visibleTo[0])
+ api.updateViewers([player])
  tick(130);assert.deepEqual(line(),['§a三四五六七八'])
  for(let i=135;i<=220;i+=5)tick(i)
  assert.equal(api.playing.size,0);assert.deepEqual(line(),['§a丙丁戊己庚辛'])
@@ -563,11 +566,11 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
   entries.push(e);api.drawText(d,panel,e,1)
  }
  assert.equal(api.playing.size,1000)
- assert.equal(created,2000)
+ assert.equal(created,2000*crowd.length)
  const start=performance.now()
  for(let tick=1;tick<=600;tick++)api.advanceCaptions(system.currentTick=tick)
  const elapsed=performance.now()-start
- assert.equal(created,2000)
+ assert.equal(created,2000*crowd.length)
  assert(edits>0)
  const activeEdits=edits
  api.updateViewers([])
@@ -578,7 +581,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  for(const e of entries)api.clearText(e)
  assert.equal(api.playing.size+screenShapes().length,0)
  debugDrawer.addShape=add;DebugText.prototype.setText=edit
- console.log('1000 screens / 16 viewers / 600 ticks:',created,'initial shapes, no new shapes,',edits,'text edits, 0 hidden edits,',elapsed.toFixed(2),'ms animation only')
+ console.log('1000 screens / 16 viewers / 600 ticks:',created,'total shapes including re-entry, no animation allocations,',edits,'text edits, 0 hidden edits,',elapsed.toFixed(2),'ms animation only')
 }
 
 
@@ -996,7 +999,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  let reads=0
  d.getBlock=p=>{reads++;return blocks.get(lookup(p))}
  near=true;system.currentTick=0;api=boot()
- assert.equal(shapes.size,200);assert.equal(api.playing.size,100)
+ assert.equal(shapes.size,200*observers.length);assert.equal(api.playing.size,100)
  const before=new Set(shapes)
  assert.equal(reads,200)
  const batch=()=>{
@@ -1019,7 +1022,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  assert.equal(reads,1000)
  assert.equal(writes,0);assert.equal(clockReads,10)
  console.log('2,000 tiles: 42 ticks per transition, peak 48 writes, steady 600 ticks: 0 writes, 10 clock reads')
- assert([...shapes].every(t=>before.has(t)&&t.visibleTo.length===16))
+ assert([...shapes].every(t=>before.has(t)&&t.visibleTo.length===1))
  for(const o of observers)o.location={x:0,y:4,z:2000}
  timers[60]();assert(!timers[1])
  for(const o of observers)o.location={x:0,y:4,z:10}

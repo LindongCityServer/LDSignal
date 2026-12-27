@@ -148,7 +148,8 @@ for(const id of catalog.groups[0].items){
  }
  if(k==='vms'){
   const model=JSON.parse(fs.readFileSync('RP/models/blocks/vms.geo.json'))['minecraft:geometry'][0]
-  assert.deepEqual(model.bones[0].cubes[0].size,[16,16,2.5])
+  assert.deepEqual(model.bones[0].cubes[0].size,[16,16,2])
+  assert.deepEqual(model.bones[0].cubes[0].origin,[-8,0,6])
   assert(!block.components['minecraft:tick'])
   assert.deepEqual(block.description.states['lds:glow'],Array.from({length:13},(_,i)=>i))
   const colors=[]
@@ -301,7 +302,8 @@ console.log('All 13 inventory badges have independent UVs on both faces')
 for(const page of ['EA','EB'])assert(fs.existsSync('RP/font/glyph_'+page+'.png'))
 for(const id of kinds.slice(0,10)){
  const cubes=JSON.parse(fs.readFileSync('RP/models/blocks/'+id.slice(4)+'.geo.json'))['minecraft:geometry'][0].bones[0].cubes
- assert(Math.min(...cubes.map(c=>c.origin[2]))<5,'missing visor '+id)
+ const front=Math.min(...cubes.map(c=>c.origin[2]))
+ assert(id==='lds:screen'?front===5.17:front<5,'missing visor '+id)
 }
 for(const id of kinds.slice(0,10)){
  const block=JSON.parse(fs.readFileSync('BP/blocks/'+id.slice(4)+'.json'))

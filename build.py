@@ -9,11 +9,11 @@ def put(p,obj):
  p.parent.mkdir(exist_ok=True,parents=True)
  p.write_text(json.dumps(obj,ensure_ascii=False,separators=(',',':')),encoding='utf8')
 def uid(i):return 'ca36ea42-b162-44f5-8db0-e964c466a10'+str(i)
-v=[1,6,16]
+v=[1,6,17]
 def mod(i,t):return dict(uuid=uid(i),type=t,version=v)
 for pack in ('BP','RP'):
  bp=pack=='BP'
- m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.6.16',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
+ m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.6.17',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
  if bp:
   m['modules'].append(dict(mod(4,'script'),language='javascript',entry='scripts/main.js'))
   m['dependencies']=[dict(uuid=uid(0),version=v),dict(module_name='@minecraft/server',version='2.11.0'),dict(module_name='@minecraft/debug-utilities',version='1.0.0-beta'),dict(module_name='@minecraft/server-ui',version='2.4.0-beta')]
@@ -308,6 +308,10 @@ for kind,title in [('box','小型控制箱 · 48 格'),('large_box','大型控�
      piece['origin'][axis]=round(pivot+scale_axis*(piece['origin'][axis]-pivot),5)
      piece['size'][axis]=round(piece['size'][axis]*scale_axis,5)
     piece['origin'][2]=round(piece['origin'][2]+11.1,5)
+    # Recess the display and hood together, keeping the rear mount fixed.
+    if screen and piece['origin'][2]<=9.6:
+     if piece['origin'][2]==9.6:piece['size'][2]=round(piece['size'][2]-.5,5)
+     piece['origin'][2]=round(piece['origin'][2]+.5,5)
     if 'pivot' in piece:piece['pivot']=[0,8+(piece['pivot'][1]-8)*factor,piece['pivot'][2]+11.1]
   for z,end,span in [(13,14,2.4),(14,15.375,1.5)]:
    cube(0,8,z,span,span,end-z,0)

@@ -23,15 +23,7 @@ for cap,title in [('raytraced','RTX'),('pbr','PBR')]:
  manifest=dict(format_version=2,header=dict(name='LD Signal · '+title,description='LED emission · place above LD Signal RP',uuid=uid(title),version=base['version'],min_engine_version=base['min_engine_version']),modules=[dict(type='resources',uuid=uid(title+'-resources'),version=base['version'])],capabilities=[cap])
  target=root/('LD-Signal-'+title+'.mcpack')
  with zipfile.ZipFile(target,'w',8) as out:
-  if title=='RTX':
-   # RTX uses the actual emissive segments. Suppress only the duplicate
-   # DebugText digits (including amber), preserving lenses and tram symbols.
-   for page,last in [('EA',163),('EB',159)]:
-    glyph=Image.open(rp/f'font/glyph_{page}.png')
-    for n in range(1,last+1):
-     x,y=n%16*32,n//16*32
-     glyph.paste(0,(x,y,x+32,y+32))
-    out.writestr(f'font/glyph_{page}.png',png(glyph))
+  # Both overlays inherit countdown glyphs from RP, even when ray tracing is off.
   out.writestr('manifest.json',json.dumps(manifest))
   out.writestr('textures/terrain_texture.json',json.dumps(atlas))
   for name in vms:
@@ -60,6 +52,7 @@ for cap,title in [('raytraced','RTX'),('pbr','PBR')]:
   assert json.loads(z.read('manifest.json'))['capabilities']==[cap]
   print(title,target.stat().st_size,rgb.getchannel('G').histogram()[255],'emissive pixels')
 
+  assert not any(name.startswith('font/') for name in z.namelist()), 'Lighting overlays must inherit RP glyphs'
   assert json.loads(z.read('textures/terrain_texture.json'))['texture_data']['ld_signal']['textures']==path
   layers=json.loads(z.read(path+'.texture_set.json'))['minecraft:texture_set']
   for key,mode in [('color','RGBA'),('metalness_emissive_roughness','RGB')]:
