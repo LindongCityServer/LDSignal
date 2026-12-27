@@ -912,16 +912,19 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  add(0,3);assert([...records.keys()][0].endsWith('11,2,2'))
  near=false;events.leave({playerId:'p'});assert.equal(shapes.size,0)
  near=true;api=boot();assert.equal(shapes.size,1)
- for(const [mode,symbol] of [[1,'\ueadc'],[2,'§c×'],[4,'\ueadd'],[5,'\ueade']]){
-  await edit(end);fields[0].v=mode;action('保存整屏');assert.deepEqual(lines(),mode===2?['§c\uead5','§c\uead6']:[symbol]);timers[1]();all(mode===2?1:3)
+ for(const [mode,symbol] of [[1,'\ueadc'],[2,'§c§lX'],[4,'\ueadd'],[5,'\ueade']]){
+  await edit(end);fields[0].v=mode;action('保存整屏');assert.deepEqual(lines(),[symbol]);timers[1]();all(mode===2?1:3)
   if(mode!==2)assert(Math.abs([...shapes][0].scale*246/(2.1*135)*28/32/2-.805)<.0001)
  }
+ await edit(end);fields[0].v=7;action('保存整屏')
+ assert.deepEqual(lines(),['\ueab0','\uead2'])
+ assert([...shapes][1].p.z>[...shapes][0].p.z)
  await edit(end);fields[0].v=3;assert(fields[3].visible.v&&!fields[1].visible.v&&!fields[15].visible.v);fields[3].v='120';action('保存整屏')
- assert.deepEqual(lines(),['\ueab0','§0\uead3','§f120']);timers[1]();all(1)
+ assert.deepEqual(lines(),['\ueab0','\uead3','§0120']);assert([...shapes][2].p.z>[...shapes][1].p.z&&[...shapes][1].p.z>[...shapes][0].p.z);timers[1]();all(1)
  player.location={x:500,y:4,z:8};timers[60]();assert.equal(shapes.size,0);assert(!timers[1])
  player.location={x:0,y:4,z:8};timers[60]();assert.equal(shapes.size,3)
  await edit(end);fields[0].v=6;fields[1].v=msg;action('保存整屏')
- assert.equal(shapes.size,4);assert.equal(lines()[3],'§f120')
+ assert.equal(shapes.size,4);assert.equal(lines()[3],'§0120')
  assert([...shapes][1].p.x<[...shapes][0].p.x)
  await edit(end);action('清空整屏');assert.equal(records.size+shapes.size,0);all(0)
  for(let z=100;z<132;z++)for(let y=1;y<=6;y++)add(0,y,z,'east')

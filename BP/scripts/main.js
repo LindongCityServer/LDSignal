@@ -466,24 +466,27 @@ function showRow(text,list){
  }
 }
 // Existing EA atlas. All overlapping marks use the same face transform.
+// addSignRow subtracts depth along the front normal. Smaller depth is closer to the viewer.
 function boardGlyph(e,line,offset,dy,size,layer=0){
  const [x,z]=normals[e.face]
- addSignRow(e.d,e,e.face,x,z,.35+layer*.009,e.y+.5+dy+.107*size,size,line,true,offset)
+ addSignRow(e.d,e,e.face,x,z,.35-layer*.008,e.y+.5+dy+.107*size,size,line,true,offset)
 }
 function addLimit(e,limit,offset,span=Math.min(e.w,e.h)){
  const diameter=.84*span
  boardGlyph(e,'\ueab0',offset,0,diameter*ledScale)
- boardGlyph(e,(limit?'§0':'§f')+'\uead3',offset,0,diameter*.76*ledScale*32/12,1)
- if(limit){
-  const [x,z]=normals[e.face],size=diameter*(limit.length===3?1.26:1.7)
-  addSignRow(e.d,e,e.face,x,z,.37,e.y+.5+.096*size,size,'§f'+limit,false,offset)
+ if(!limit){
+  boardGlyph(e,'\uead2',offset,0,diameter*.72*ledScale*32/26,1)
+  return
  }
+ boardGlyph(e,'\uead3',offset,0,diameter*.78*ledScale*32/12,1)
+ const [x,z]=normals[e.face],size=diameter*(String(limit).length===3?1.26:1.7)
+ addSignRow(e.d,e,e.face,x,z,.334,e.y+.5+.096*size,size,'§0'+limit,false,offset)
 }
 function laneIcon(e,a,offset,span){
  const size=.92*ledScale*span
  if(a===1){
-  boardGlyph(e,'§c\uead5',offset,0,size*1.24)
-  boardGlyph(e,'§c\uead6',offset,0,size*1.24,1)
+  const [x,z]=normals[e.face],scale=span*3.18
+  addSignRow(e.d,e,e.face,x,z,.35,e.y+.5+.096*scale,scale,'§c§lX',false,offset)
  }else if(a===7)addLimit(e,null,offset,span)
  else if(a===4||a===5){
   const [x,z]=normals[e.face],scale=span*(a===4?3.25:1.36)
@@ -1687,7 +1690,7 @@ async function vmPanel(p,b){
  if(cfg.follow)f.label('联动控制箱　'+(readTool(toolboxKey(cfg.follow.id)).name||'')+' '+cfg.follow.id)
  button(cfg.follow?'更换控制箱':'连接控制箱',()=>nextForm(p,()=>chooseBoardBox(p,b)))
  if(cfg.follow)button('解除控制箱联动',()=>vmSave(r,old,{...cfg,follow:undefined}))
- select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道','左侧限速＋右侧滚动提示','禁止通行（红圈白底）'])
+ select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道','左侧限速＋右侧滚动提示','禁止驶入（红底白横杠）'])
  const input=(name,initial,visible)=>{
   const v=new ObservableString(initial,{clientWritable:true})
   f.textField(name,v,{visible})
