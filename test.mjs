@@ -141,13 +141,15 @@ for(const id of catalog.groups[0].items){
    const truss=JSON.parse(fs.readFileSync('RP/models/blocks/vms_truss.geo.json'))['minecraft:geometry'][0].bones[0].cubes
    const bar=truss[1]
    assert.equal(truss[0].origin[0],-8);assert.equal(truss[0].size[0],16)
-   const pin=JSON.parse(fs.readFileSync('RP/models/blocks/vms.geo.json'))['minecraft:geometry'][0].bones[0].cubes[1]
+   const pin=JSON.parse(fs.readFileSync('RP/models/blocks/vms.geo.json'))['minecraft:geometry'][0].bones[1].cubes[0]
    assert(pin.origin[2]+pin.size[2]>=16+bar.origin[2])
    assert(bar.origin[1]<=8&&bar.origin[1]+bar.size[1]>=8)
   }
   continue
  }
  if(k==='vms'){
+  assert.deepEqual(block.description.states['lds:pin'],[false,true])
+  assert.equal(block.components['minecraft:geometry'].bone_visibility.pin,"q.block_state('lds:glow') != 13 && q.block_state('lds:pin')")
   const model=JSON.parse(fs.readFileSync('RP/models/blocks/vms.geo.json'))['minecraft:geometry'][0]
   assert.deepEqual(model.bones[0].cubes[0].size,[16,16,2])
   assert.deepEqual(model.bones[0].cubes[0].origin,[-8,0,6])

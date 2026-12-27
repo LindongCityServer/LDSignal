@@ -1462,12 +1462,20 @@ function vmLight(e,lit){
  e.remaining=e.w*e.h
  vmJobs.add(e);ensureTimer()
 }
-function vmPaintTile(e,pos,value){
+function vmPaintTile(e,pos,value,clearing=false){
  value=tileGlow(e,pos,value)
  const b=e.d.getBlock(pos)
  if(!b)return false
- if(vmMatch(b,e.face)&&b.permutation.getState('lds:glow')!==value)
-  b.setPermutation(b.permutation.withState('lds:glow',value))
+ if(vmMatch(b,e.face)){
+  // The existing paint pass updates both states in a single block write.
+  const u=pos[e.k]-e.p[e.k],v=pos.y-e.p.y
+  const pin=value!==13&&!e.retired&&!clearing&&(u===0||u===e.w-1)&&(v===0||v===e.h-1)
+  const old=b.permutation
+  let next=old
+  if(old.getState('lds:glow')!==value)next=next.withState('lds:glow',value)
+  if(!!old.getState('lds:pin')!==pin)next=next.withState('lds:pin',pin)
+  if(next!==old)b.setPermutation(next)
+ }
  return true
 }
 function vmDrain(){
@@ -1500,7 +1508,7 @@ function vmBlackout(e,retain){
  for(let i=0;i<e.w*e.h;i++){
   const pos=vmTile(e,i)
   if(retain&&vmContains(retain,pos))continue
-  try{vmPaintTile(e,pos,0)}catch{}
+  try{vmPaintTile(e,pos,0,true)}catch{}
  }
 }
 function vmSleep(e){
@@ -1577,7 +1585,21 @@ function vmRender(e,cfg){
  const longest=plan?plan.width??cols:Math.max(1,...lines.map(s=>Array.from(s).length))
  // Reserve symmetric room for the requested displacement, in local face coordinates.
  const dx=!style&&!banner&&mode!==1&&mode!==2?(e.centerSteps||0)*e.w/400:0
- const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/longest):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*(e.w-2*Math.abs(dx))/longest)
+ // Match marqueePlan's bold advance. Formatting codes are never visible glyphs.
+ let fit=longest
+ if(rich&&!banner){
+  let extra=0
+  for(const pair of rich.pages)for(const line of pair){
+   let bold=0
+   for(const ch of line)if(rich.glyphs.get(ch)?.style[1]==='l')bold++
+   if(plan)extra=Math.max(extra,Math.min(bold,longest)*.08)
+   else fit=Math.max(fit,Array.from(line).length+bold*.08)
+  }
+  fit+=extra
+ }
+ const cap=(lines.length===1?3.05:1.49)*e.h
+ const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/longest):Math.min(cap,3.45*(e.w-2*Math.abs(dx))/fit)
+ const anchor=banner?scale:Math.min(cap,3.45*e.w/longest)
  const [x,z]=normals[e.face],depth=.334
  e.text=[]
  e.panelView={face:e.face,depth,range:Infinity,parts:e.text}
@@ -1586,7 +1608,7 @@ function vmRender(e,cfg){
  for(const [i,line] of lines.entries()){
   const size=scale
   const y=e.y+.5+.096*size+(lines.length-1-2*i)*.218*e.h
-  addSignRow(e.d,e,e.face,x,z,depth,y,size,tint+((rich?rich.paint(line,tint):line)||' '),false,reserved/2+dx+(dx ? .012*(Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)-size):0))
+  addSignRow(e.d,e,e.face,x,z,depth,y,size,tint+((rich?rich.paint(line,tint):line)||' '),false,reserved/2+dx+.012*(anchor-size))
  }
  if(combined||style===3)addLimit(e,String(cfg.limit),combined?(reserved-e.w)/2:0)
  else if(style)laneIcon(e,[0,0,1,0,2,3,0,7][style],0,Math.min(e.w,e.h))

@@ -937,6 +937,8 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
   writes=0;timers[1]();assert.equal(writes,48)
  }
  assert.equal(glow(edge),1)
+ const pins=()=>[...blocks.values()].filter(b=>b.permutation.getState('lds:pin')).length
+ assert.equal(pins(),4)
  const originalZ=[...shapes][0].p.z
  await edit(edge);action('文字居中微调');fields[0].v=29;action('应用微调')
  assert(Math.abs([...shapes][0].p.z-originalZ+.72)<1e-6)
@@ -944,7 +946,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  fields[0].v=20;action('应用微调')
  assert.equal([...shapes][0].p.z,originalZ)
  console.log('PASS center shift, reopen, reset')
- await edit(edge);action('清空整屏');all(0)
+ await edit(edge);action('清空整屏');all(0);assert.equal(pins(),0)
  const corner=add(100,1,200)
  for(let x=100;x<228;x++)for(let y=1;y<=128;y++)if(x!==100||y!==1)add(x,y,200)
  await edit(corner);action('手动扩展与模型')
