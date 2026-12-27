@@ -1087,19 +1087,20 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  fields[2].v=2
  assert(!fieldBy('道路 1').visible.v)
  action('确定并回到列表');action('保存并应用')
- assert(lines().some(l=>l.includes('左转 无信号')))
+ assert(lines().includes('§7§l左转'))
+ assert.equal(lines().filter(l=>l==='§7无信号').length,3)
  await edit(banner);action('智能模板与轮播');action('1　')
  assert(fieldBy('直行路名').visible.v)
  fieldBy('左转路名').v='集庆门大街'
  fieldBy('右转路名').v='云锦路'
  action('确定并回到列表');action('保存并应用')
- for(const name of ['集庆门大街','直行','云锦路'])assert(lines().some(l=>l.includes(name+' 无信号')))
+ for(const name of ['集庆门大街','直行','云锦路'])assert(lines().includes('§7§l'+name))
  await edit(banner);action('智能模板与轮播');action('1　')
  assert.deepEqual(['左转','直行','右转'].map(k=>fieldBy(k+'路名').v),['集庆门大街','','云锦路'])
  fieldBy('左转路名').v=''
  fieldBy('直行路名').v='江东快速路'
  action('确定并回到列表');action('保存并应用')
- for(const name of ['左转','江东快速路','云锦路'])assert(lines().some(l=>l.includes(name+' 无信号')))
+ for(const name of ['左转','江东快速路','云锦路'])assert(lines().includes('§7§l'+name))
  console.log('PASS optional map names, gaps, reopen, clear and replace')
  console.log('PASS zone 3 prefix, hidden controls, reopen, no controller, direction map')
  await edit(banner);action('智能模板与轮播')

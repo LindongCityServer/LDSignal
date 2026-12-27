@@ -3297,9 +3297,17 @@ function renderGuide(e,s){
   s.aspects.forEach((hue,i)=>{
    const side=i-1
    if(side)mapStroke(e,true,.16*side*w,.32*w,hue)
-   else mapStroke(e,false,.069*h,.228*h,hue)
+   else mapStroke(e,false,.047*h,.184*h,hue)
    const status=['无信号','红灯','黄灯','绿灯'][hue]
-   label((s.roads?.[i]||['左转','直行','右转'][i])+' '+status,.33*side,side?-.264:.326,.32,.25,hue?vmColors[hue-1]:'§7')
+   const road=s.roads?.[i]||['左转','直行','右转'][i]
+   const ink=hue?vmColors[hue-1]:'§7'
+   // Keep each pair on one axis. The trunk separates the two lower labels.
+   const width=(side ? .405 : .84)*w,offset=.273*side*w
+   const nameSize=Math.min(.55*h,3.5*width/(1.08*Array.from(road).length))
+   const stateSize=Math.min(.33*h,3.5*width/status.length)
+   const row=(line,cy,size)=>addSignRow(e.d,e,e.face,x,z,.334,e.y+.5+cy*h+.096*size,size,ink+line,false,offset-.012*size)
+   row('§l'+road,side?-.21:.385,nameSize)
+   row(status,side?-.382:.224,stateSize)
   })
  }else if(s.type===4)label(routeAdvice(s.data))
  else if(s.type===9){
