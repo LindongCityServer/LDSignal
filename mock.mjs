@@ -879,10 +879,11 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  api.updateViewers([player])
  timers[1]();all(1)
  const one=[...shapes][0]
- assert.equal(one.line,'§c'+msg.slice(0,12))
+ assert.equal(one.line,'§c'+msg.slice(0,6))
+ assert.equal(one.scale,7.1)
  reads=0
  system.currentTick=5;timers[1]()
- assert.equal(one.line,'§c'+msg.slice(1,13))
+ assert.equal(one.line,'§c'+msg.slice(1,7))
  assert(shapes.has(one));assert.equal(reads,0)
  player.location={x:0,y:4,z:-8};api.updateViewers([player])
  assert.equal(api.playing.size,0)
@@ -1125,3 +1126,19 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  near=false;events.leave({playerId:'p'});d.getBlock=get
  console.log('Board link: yellow, all-red, blackout, construction, closure, restart, original scrolling and unlink passed')
 }
+
+for(const w of [1,2,4,8,10,12,32,64])for(const h of [1,2,4])for(const mode of [1,2])for(const loop of [false,true])for(const full of [false,true]){
+ for(const msg of ['临东','22.85分支把3×2路名牌和光追下显示整张','限速60 km/h → 下一出口','甲'.repeat(127)+'终','W'.repeat(128),'🚦公交车🚌']){
+  const plan=lib.marqueePlan([[msg,'']],mode,1,1,loop,w,h,full)
+  const frames=Array.from({length:plan.count},(_,i)=>lib.captionFrame(plan,i)[0])
+  const chars=Array.from(msg)
+  for(const ch of chars)assert(frames.join('').includes(ch))
+  assert(frames[0][mode===1?'startsWith':'endsWith'](mode===1?chars[0]:chars.at(-1)))
+  for(const line of frames){
+   const row=Array.from(line)
+   const size=row.reduce((n,c)=>n+(/[ ilI.,:;!|']/.test(c)?.42:/[0-9A-Za-z+\-_/()]/.test(c)?.66:1),0)
+   assert(size<=plan.width+1e-7&&row.length<=64)
+  }
+ }
+}
+console.log('PASS 1152 horizontal marquee cases: width, start/end, Unicode, both directions, loop and full height')

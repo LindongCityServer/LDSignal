@@ -1,7 +1,7 @@
 import {DebugText,debugDrawer} from '@minecraft/debug-utilities'
 import {world,system} from '@minecraft/server'
 import {CustomForm,ObservableString,ObservableBoolean,ObservableNumber} from '@minecraft/server-ui'
-import {driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
+import {marqueePlan,driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
 
 // One item, two axes. Set orientation before placement, with no later updates.
 system.beforeEvents.startup.subscribe(({blockComponentRegistry})=>{
@@ -1452,12 +1452,13 @@ function vmRender(e,cfg){
  const cols=Math.min(64,Math.max(2,Math.floor(2.25*e.w/e.h)))
  const cycle=pages?.length>1
  const full=!style&&cfg.full
- const plan=full?fullPlan(pages??[rows],mode,speed,hold,loop,Math.max(1,Math.min(64,Math.floor(1.13*e.w/e.h)))):cycle?playlist(pages,mode,speed,hold,loop,cols):!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
+ const banner=!style&&(mode===1||mode===2)&&(full||(pages??[rows]).every(pair=>pair.filter(Boolean).length===1))
+ const plan=banner?marqueePlan(pages??[rows],mode,speed,hold,loop,e.w,e.h,full):full?fullPlan(pages??[rows],mode,speed,hold,loop,Math.max(1,Math.min(64,Math.floor(1.13*e.w/e.h)))):cycle?playlist(pages,mode,speed,hold,loop,cols):!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
  const lines=style===3?[cfg.limit]:style?[symbols[style]]:plan?captionFrame(plan,0):rows
  e.hue=style?(style===2||style===3?1:3):color+1
  const tint=vmColors[e.hue-1]
  const longest=plan?plan.width??cols:Math.max(1,...lines.map(s=>Array.from(s).length))
- const scale=arrow ? .92*ledScale*Math.min(e.w,e.h) : style===3?Math.min(2.9*e.h,3.1*e.w/cfg.limit.length):style?3.15*Math.min(e.w,e.h):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
+ const scale=banner?Math.min(3.55*e.h,3.91*e.w/longest):arrow ? .92*ledScale*Math.min(e.w,e.h) : style===3?Math.min(2.9*e.h,3.1*e.w/cfg.limit.length):style?3.15*Math.min(e.w,e.h):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
  const [x,z]=normals[e.face],depth=.334
  e.text=[]
  e.panelView={face:e.face,depth,range:Infinity,parts:e.text}
@@ -1593,7 +1594,7 @@ async function vmPanel(p,b){
  const limit=input('限速（1–199 km/h）',cfg.limit??'100',speedLimit)
  const color=dropdown(f,'文字颜色',['红','黄','绿','白','青','橙'],cfg.color??0,text)
  f.toggle('满屏大字',full,{visible:text})
- f.label('开启后每行单独播放，关闭后上下两行一起显示。',{visible:text})
+ f.label('单行横滚自动放大。开启后每行单独播放，关闭后上下两行一起显示。',{visible:text})
  f.toggle('添加轮播内容',multi,{visible:text})
  f.label('上面是第 1 屏。最多 5 屏，留空自动跳过。',{visible:more})
  const pages=Array.from({length:4},(_,i)=>[0,1].map(j=>input('第 '+(i+2)+' 屏 · '+(j?'下行':'上行'),cfg.pages?.[i]?.[j]??'',more)))

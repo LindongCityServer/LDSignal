@@ -131,10 +131,14 @@ export function captionFrame(p,index){
  if(p.parts){
   for(const part of p.parts){
    if(index>=part.count){index-=part.count;continue}
-   p.atEdge=index===0||index===part.count-1
+   p.atEdge=index===0||index===(part.pauseAt??part.count-1)
    const rows=p.mode?captionFrame(part,index):part.lines
    return rows.length===p.height?rows:[rows[0],'']
   }
+ }
+ if(p.windows){
+  const [start,end]=p.windows[p.reverse?p.count-1-index:index]
+  return [p.tapeChars.slice(start,end).join('')]
  }
  if(p.tape){
   const start=p.reverse?(p.pauseAt-index+p.count)%p.count:index
@@ -353,4 +357,42 @@ export function demandFrame(plan,a,t,out){
   out[plan.car]=redCode(left+plan.red)
  }else out[plan.car]=redCode(left)
  return left<=Math.max(1,plan.blink)
+}
+
+// One fixed scale per screen. Build the horizontal window limits only when the
+// message changes. Values are approximate Minecraft advances in CJK cells.
+export function marqueePlan(pages,mode,speed,hold,loop,w,h,full){
+ const width=Math.min(64,Math.max(full?1:2,3.91*w/(3.55*h)))
+ const parts=[]
+ for(const page of pages)for(const line of page){
+  const chars=Array.from(line)
+  if(!chars.length)continue
+  const continuous=loop&&!full&&pages.length===1
+  const tape=continuous?[...chars,' ',' ',...chars]:chars
+  const widths=tape.map(ch=>/[ ilI.,:;!|']/.test(ch)?.42:/[0-9A-Za-z+\-_/()]/.test(ch)?.66:1)
+  const windows=[]
+  let end=0,used=0
+  for(let start=0;start<chars.length;start++){
+   while(end<chars.length&&end-start<64&&used+widths[end]<=width+1e-8)used+=widths[end++]
+   windows.push([start,end])
+   if(end===chars.length)break
+   used-=widths[start]
+  }
+  if(continuous){
+   const last=windows.length-1
+   // Complete one lap, including the separator. Start reverse playback on
+   // the last complete window so the end of the sentence is visible first.
+   for(let start=last+1;start<chars.length+2;start++){
+    used-=widths[start-1]
+    while(end<tape.length&&end-start<Math.min(64,chars.length+2)&&used+widths[end]<=width+1e-8)used+=widths[end++]
+    windows.push([start,end])
+   }
+   if(mode===2)windows.push(...windows.splice(0,last+1))
+   parts.push({tapeChars:tape,windows,count:windows.length,reverse:mode===2,pauseAt:last})
+   continue
+  }
+  parts.push({tapeChars:tape,windows,count:windows.length,reverse:mode===2})
+ }
+ if(!parts.length)return null
+ return {parts,height:1,width,period:[15,10,5][speed],hold:hold*20,loop,mode,count:parts.reduce((n,p)=>n+p.count,0)}
 }
