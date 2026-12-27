@@ -61,6 +61,40 @@ for(const name of ['十字路口','丁字路口','单向道路','铁路道口','
  action('预览并检查');assert(formLabels.some(l=>typeof l==='string'&&l.includes('体检')),name)
  action('返回修改');action('取消并返回');assert.equal(c.pattern,original)
 }
+await click(0);action('简易配时');action('十字路口')
+const groups=c.list.map(e=>e.group)
+assert.equal(formValue('直左同时放行').v,false)
+formValue('南北 · 左转绿灯').v='11'
+formValue('直左同时放行').v=true
+assert(!formValue('南北 · 左转绿灯').visible.v)
+action('预览并检查');assert(formLabels.some(l=>typeof l==='string'&&l.includes('＋左转')))
+action('返回修改');assert(formValue('直左同时放行').v)
+action('预览并检查');action('确认冲突提示并应用')
+assert.equal(c.plan.total,50)
+assert.deepEqual(c.list.map(e=>e.group),groups)
+assert.deepEqual(c.plan.rows.map(r=>r.bits),['GGRRRRRR','RRRRGGRR'])
+for(let t=0;t<100;t++){
+ const a=new Uint16Array(8)
+ lib.frame(c.plan,t,0,0,a)
+ assert.equal(a[0],a[1]);assert.equal(a[4],a[5])
+ assert.equal(a[3],319);assert.equal(a[7],319)
+}
+await click(0);action('简易配时')
+assert(formValue('直左同时放行').v)
+formValue('直左同时放行').v=false
+assert.equal(formValue('南北 · 左转绿灯').v,'11')
+action('预览并检查');action('确认应用')
+assert.equal(c.plan.total,79)
+for(const kind of [1,2,3,4]){
+ const v=[kind,0,20,9,12,0,0,0,0,15,3,2,3,15,5,15,64]
+ const pattern='S1:'+JSON.stringify(v)
+ const plan=lib.compile(pattern)
+ assert.deepEqual(plan.rows.map(r=>r.bits),['GGRRRRRR','RRGRRRRR','RRRRRRRG'])
+ assert.equal(lib.compile(lib.rotateTiming(pattern,5,1).pattern).rows.find(r=>r.pair).bits,'RRRRGGRR')
+ v[2]=0
+ assert.throws(()=>lib.simplePlan(v),/同方向/)
+}
+console.log('PASS paired DDUI, preview, return, apply, countdown, restore')
 await click(0);action('设置人行横道')
 const sense=formValue('按按钮申请')
 assert(sense.v)
@@ -71,7 +105,7 @@ action('预览并检查');assert(messages.at(-1).includes('最短'))
 formValue('机动车最短').v='15'
 formValue('行人绿灯').v='20'
 action('预览并检查');action('模拟在车行')
-assert.equal(c.pattern,original)
+assert.equal(c.plan.total,79)
 action('返回修改');assert.equal(formValue('行人绿灯').v,'20')
 action('预览并检查');action('确认应用')
 assert(c.plan.smart,messages.at(-1));assert.equal(c.plan.walk,3)

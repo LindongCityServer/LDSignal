@@ -2504,7 +2504,8 @@ function easyForm(p,c,k,draft){
    shape=()=>missing()+1
   }
   const dir=k===3?dropdown(f,'行车方向',['南北','东西'],v?.[1]??1):()=>0
-  f.label('同一方向的同组灯同步。每次只放行一组，红灯时间自动计算。')
+  const paired=k!==5&&switches('直左同时放行',v?.[16]===64)
+  if(paired)f.label('已开启的左转灯跟随同向直行，不再单独放行。关闭后恢复左转秒数。请核对对向来车。',{visible:paired})
   const inputs=[]
   for(let g=0;g<8;g++){
    if(k===3&&g>=4)break
@@ -2512,13 +2513,27 @@ function easyForm(p,c,k,draft){
    const id=k===3?g+4*(v?.[1]??1):g
    const name=k===3?['直行','左转','右转','横穿道路的行人'][g]:labels[g]
    const on=switches(name,v?v[k===3&&g===3?9-4*v[1]:2+id]:g%4===0||k===1&&g%4===1)
-   const n=green(name+'绿灯',v?.[k===3&&g===3?9-4*v[1]:2+id]||[20,8,12,20][g%4],on)
-   inputs[g]=()=>on.getData()?n():0
+   const initial=v?.[k===3&&g===3?9-4*v[1]:2+id]||[20,8,12,20][g%4]
+   const left=paired&&g%4===1
+   let visible=on
+   if(left){
+    visible=new ObservableBoolean(false)
+    const refresh=()=>visible.setData(on.getData()&&!paired.getData())
+    on.subscribe(refresh);paired.subscribe(refresh);refresh()
+   }
+   const n=green(name+'绿灯',initial,visible)
+   inputs[g]=()=>{
+    if(!on.getData())return 0
+    if(left&&paired.getData()){
+     try{return n()}catch{return initial}
+    }
+    return n()
+   }
   }
   read=()=>{
    const a=Array(8).fill(0),axis=dir()
    inputs.forEach((get,g)=>{a[k===3?(g===3?7-axis*4:g+axis*4):g]=get()})
-   return [k,axis,...a,...gaps(),15,5,15,0]
+   return [k,axis,...a,...gaps(),15,5,15,paired&&paired.getData()?64:0]
   }
  }
  const more=switches('调整黄灯、全红和绿闪',false)
@@ -2545,7 +2560,7 @@ function explainSimple(f,plan){
   f.label(hint)
   f.label('恢复车行后 '+plan.cool+' 秒可再次申请。')
  }else f.label('按下表循环，无需按过街按钮。')
- for(const r of plan.rows)f.label(labels[r.g]+(plan.smart&&!plan.fallback&&r.g===plan.car?'按申请结束':'绿灯 '+r.green+' 秒')+(r.amber?' → 黄灯 '+r.amber+' 秒':'')+' → 全红 '+plan.red+' 秒')
+ for(const r of plan.rows)f.label(labels[r.g]+(r.pair?'＋左转 ':'')+(plan.smart&&!plan.fallback&&r.g===plan.car?'按申请结束':'绿灯 '+r.green+' 秒')+(r.amber?' → 黄灯 '+r.amber+' 秒':'')+' → 全红 '+plan.red+' 秒')
  f.label('绿灯最后 '+plan.blink+' 秒闪烁，已计入绿灯时间。')
 }
 

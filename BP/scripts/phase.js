@@ -284,30 +284,36 @@ export function timingReport(plan,shape,heads){
 
 // S1 is opt-in. Durations are seconds, state deadlines use the existing half-second clock.
 // [layout, vehicle axis, 8 green durations (0=off), amber, clearance, blink,
-// minimum drive, preparation, cooldown, flags: demand/early/marker/sound/ETA/periodic fallback]
+// minimum drive, preparation, cooldown, flags: demand/early/marker/sound/ETA/periodic fallback/paired straight and left]
 export function simplePlan(v){
  if(!Array.isArray(v)||v.length!==17||!v.every(Number.isInteger))throw Error('请填写整数秒数。')
  const [kind,axis]=v,[yellow,red,blink,min,prep,cool,flags]=v.slice(10)
  const times=v.slice(2,10),car=axis*4,walk=7-car,smart=!!(flags&1)
- if(kind<0||kind>5||axis<0||axis>1||flags<0||flags>63)throw Error('请重新选择路口类型。')
+ const paired=flags===64
+ if(kind<0||kind>5||axis<0||axis>1||flags<0||flags>64||paired&&(kind===0||kind===5))throw Error('请重新选择路口类型。')
  if(yellow<1||yellow>3||red<1||red>10||blink<0||blink>3)throw Error('黄灯填 1–3 秒，全红填 1–10 秒，绿闪填 0–3 秒。')
  if(times.some(n=>n!==0&&(n<4||n>159))||!times.some(Boolean))throw Error('请至少启用一组灯，绿灯填 4–159 秒。')
  if(kind===0&&(!times[car]||!times[walk]||times.filter(Boolean).length!==2))throw Error('人行横道需要一组机动车灯和一组横穿道路的行人灯。')
  if(smart&&(kind!==0||min<4||min>times[car]||prep<1||prep>60||cool<0||cool>159))throw Error('最短绿灯须在 4 秒与机动车绿灯之间，准备时间填 1–60 秒，再次申请间隔填 0–159 秒。')
  const rows=[]
- // Separate movements: never grant turns together with a crossing.
+ // Keep independent durations in the serialized plan for switching back.
+ if(paired){
+  if(times[1]&&!times[0]||times[5]&&!times[4])throw Error('直左同时放行需要开启同方向的直行灯。')
+  if(!times[1]&&!times[5])throw Error('请开启至少一组左转灯，或关闭直左同时放行。')
+ }
  for(const g of kind===0?[car,walk]:[0,1,2,3,4,5,6,7]){
-  if(!times[g])continue
+  if(!times[g]||paired&&g%4===1)continue
+  const pair=paired&&g%4===0&&!!times[g+1]
   const amber=g%4===3?0:yellow
-  rows.push({g,green:times[g],amber,span:times[g]+amber+red,bits:'R'.repeat(g)+'G'+'R'.repeat(7-g)})
+  rows.push({g,pair,green:times[g],amber,span:times[g]+amber+red,bits:'R'.repeat(g)+(pair?'GG':'G')+'R'.repeat(7-g-Number(pair))})
  }
  const total=rows.reduce((a,b)=>a+b.span,0)
  for(let i=0;i<rows.length;i++){
   const row=rows[i]
   row.until=times.map((n,g)=>{
-   if(!n||g===row.g)return 0
+   if(!n||row.bits[g]==='G')return 0
    let wait=row.span
-   for(let j=1;rows[(i+j)%rows.length].g!==g;j++)wait+=rows[(i+j)%rows.length].span
+   for(let j=1;rows[(i+j)%rows.length].bits[g]!=='G';j++)wait+=rows[(i+j)%rows.length].span
    return wait
   })
  }
@@ -324,6 +330,7 @@ export function simpleFrame(plan,t,offset,out){
   const left=row.green-sec
   for(let g=0;g<8;g++)out[g]=redCode(row.until[g]-sec)
   out[row.g]=left>0?lamp(left,t,plan.blink):left>-row.amber?324+row.amber+left:redCode(plan.total-sec)
+  if(row.pair)out[row.g+1]=out[row.g]
   return left<=plan.blink||left<=1||sec===row.green+row.amber-1||sec===row.span-1
  }
 }
