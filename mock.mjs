@@ -33,7 +33,7 @@ class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
  const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
- const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {fullPlan,joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
+ const api=Function('world','system','MolangVariableMap','DebugCircle','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {fullPlan,joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }
 function perm(states){return {getState:k=>states[k],withState:(k,v)=>perm({...states,[k]:v})}}
@@ -531,8 +531,8 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  tick(130);assert.deepEqual(line(),['§a三四五六七八'])
  for(let i=135;i<=220;i+=5)tick(i)
  assert.equal(api.playing.size,0);assert.deepEqual(line(),['§a丙丁戊己庚辛'])
- advance(35);assert.deepEqual(line(),['§e一二三四五六','§e七八九十甲乙'])
- tick(740);assert.deepEqual(line(),['§e丙丁戊己庚辛','§e '])
+ advance(35);assert.deepEqual(line(),['§e一二三四五六'])
+ tick(740);assert.deepEqual(line(),['§e七八九十甲乙'])
  advance(38);assert.deepEqual(line(),['§c一二三四五六','§c七八九十甲乙'])
  tick(780);assert.deepEqual(line(),['§c七八九十甲乙','§c丙丁戊己庚辛'])
  near=false;events.leave({playerId:'p'});assert.equal(api.playing.size,0)
@@ -566,11 +566,11 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
   entries.push(e);api.drawText(d,panel,e,1)
  }
  assert.equal(api.playing.size,1000)
- assert.equal(created,2000*crowd.length)
+ assert.equal(created,(2000-166)*crowd.length)
  const start=performance.now()
  for(let tick=1;tick<=600;tick++)api.advanceCaptions(system.currentTick=tick)
  const elapsed=performance.now()-start
- assert.equal(created,2000*crowd.length)
+ assert.equal(created,(2000-166)*crowd.length)
  assert(edits>0)
  const activeEdits=edits
  api.updateViewers([])
@@ -917,9 +917,12 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
   if(mode!==2)assert(Math.abs([...shapes][0].scale*246/(2.1*135)*28/32/2-.805)<.0001)
  }
  await edit(end);fields[0].v=3;assert(fields[3].visible.v&&!fields[1].visible.v&&!fields[15].visible.v);fields[3].v='120';action('保存整屏')
- assert.deepEqual(lines(),['§e120']);timers[1]();all(1)
+ assert.deepEqual(lines(),[undefined,'§f120']);timers[1]();all(1)
  player.location={x:500,y:4,z:8};timers[60]();assert.equal(shapes.size,0);assert(!timers[1])
- player.location={x:0,y:4,z:8};timers[60]();assert.equal(shapes.size,1)
+ player.location={x:0,y:4,z:8};timers[60]();assert.equal(shapes.size,2)
+ await edit(end);fields[0].v=6;fields[1].v=msg;action('保存整屏')
+ assert.equal(shapes.size,3);assert.equal(lines()[2],'§f120')
+ assert([...shapes][1].p.x<[...shapes][0].p.x)
  await edit(end);action('清空整屏');assert.equal(records.size+shapes.size,0);all(0)
  for(let z=100;z<132;z++)for(let y=1;y<=6;y++)add(0,y,z,'east')
  const edge=d.getBlock({x:0,y:5,z:130})

@@ -405,7 +405,9 @@ console.log('4 shared 16x16 indexed textures, 1 bit per pixel, 2 palette entries
  assert.deepEqual(frames(2),frames(1).reverse())
  assert.deepEqual(frames(3),[['一二三四五六','七八九十甲乙'],['七八九十甲乙','丙丁戊己庚辛'],['丙丁戊己庚辛','壬癸']])
  assert.deepEqual(frames(4),frames(3).reverse())
- assert.deepEqual(frames(5),[frames(3)[0],frames(3)[2]])
+ assert.deepEqual(frames(5),[...frames(3)[0],...frames(3)[2]].map(t=>[t]))
+ assert.deepEqual(frames(5,'公交专用道\n全程监控中'),[['公交专用道'],['全程监控中']])
+ assert.deepEqual(frames(5,'一二三四五六七\n甲乙'),[['一二三四五六'],['七'],['甲乙']])
  assert.deepEqual(frames(6),[frames(3)[0],['',''],frames(3)[2],['','']])
  for(let m=1;m<=6;m++)for(let n=1;n<=64;n++){
   const s='🚦'.repeat(n)

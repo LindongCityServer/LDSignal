@@ -121,7 +121,7 @@ export function captionPlan(message,[mode,speed,hold,loop],columns=6){
    period*=2
   }else{
    count=Math.ceil(lines.length/2)
-   if(mode===5)period*=4
+   if(mode===5){height=1;count=lines.length;period*=4}
    else count=2*count
   }
  }
@@ -151,7 +151,7 @@ export function captionFrame(p,index){
   return row.slice(start,start+p.columns).join('')
  })
  if(p.mode===6&&n%2)return Array(p.height).fill('')
- const first=p.mode===5?n*2:n
+ const first=n
  return p.height===1?[p.lines[first]??'']:[p.lines[first]??'',p.lines[first+1]??'']
 }
 

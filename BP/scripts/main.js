@@ -1,4 +1,4 @@
-import {DebugText,debugDrawer} from '@minecraft/debug-utilities'
+import {DebugCircle,DebugText,debugDrawer} from '@minecraft/debug-utilities'
 import {world,system} from '@minecraft/server'
 import {CustomForm,ObservableString,ObservableBoolean,ObservableNumber} from '@minecraft/server-ui'
 import {marqueePlan,driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
@@ -451,8 +451,8 @@ function showRow(text,list){
  if(!row)return
  clearCopies(text)
  for(let i=1;i<list.length;i++){
-  const copy=new DebugText(row.loc,row.line)
-  orientText(copy,row.face)
+  const copy=row.ring?speedRing(row.loc,row.face):new DebugText(row.loc,row.line)
+  if(!row.ring)orientText(copy,row.face)
   copy.scale=text.scale
   copy.defaultVisibleToAll=false
   copy.visibleTo=[list[i]]
@@ -460,8 +460,26 @@ function showRow(text,list){
   row.copies.push(copy)
  }
 }
-function addSignRow(d,e,face,x,z,depth,y,scale,line,icon=false){
-   const shift=(icon?-.025:.012)*scale
+function speedRing(loc,face){
+ const ring=new DebugCircle(loc)
+ ring.rotation={x:90,y:textYaw[face],z:0}
+ ring.color={red:1,green:0,blue:0,alpha:1}
+ return ring
+}
+function addLimit(e,limit,offset){
+ const [x,z]=normals[e.face],diameter=.88*Math.min(e.w,e.h)
+ const loc={dimension:e.d,x:e.x+.5-x*.334+z*offset,y:e.y+.5,z:e.z+.5-z*.334-x*offset}
+ const ring=speedRing(loc,e.face)
+ ring.scale=diameter/2
+ ring.defaultVisibleToAll=false
+ rowsByShape.set(ring,{ring:true,loc,face:e.face,copies:[]})
+ e.text.push(ring)
+ debugDrawer.addShape(ring,e.d)
+ const size=diameter*(limit.length===3?1.45:1.95)
+ addSignRow(e.d,e,e.face,x,z,.334,loc.y+.096*size,size,'§f'+limit,false,offset)
+}
+function addSignRow(d,e,face,x,z,depth,y,scale,line,icon=false,offset=0){
+   const shift=offset+(icon?-.025:.012)*scale
    const loc={dimension:d,x:e.x+.5-x*depth+z*shift,y,z:e.z+.5-z*depth-x*shift}
    const text=new DebugText(loc,line)
    rowsByShape.set(text,{loc,line,face,copies:[]})
@@ -1443,6 +1461,9 @@ function fullPlan(pages,mode,speed,hold,loop,cols){
  return {mode,parts,height:1,width,period,hold:hold*20,loop,count:parts.reduce((n,p)=>n+p.count,0)}
 }
 function vmRender(e,cfg){
+ const combined=cfg.style===6&&e.w>=3*e.h&&cfg.rows[0]
+ const reserved=combined?1.14*e.h:0
+ if(cfg.style===6)cfg=combined?{...cfg,style:0,mode:1,full:false,pages:undefined,rows:[cfg.rows[0]]}:{...cfg,style:3}
  const {mode=0,color=0,speed=1,hold=0,loop=true,style=0}=cfg
  const pages=!style&&cfg.pages?[cfg.rows,...cfg.pages].filter(pair=>pair.some(Boolean)).map(pair=>pair.map(s=>s.replace(/\u3000/g,' '))):null
  const rows=(pages?.[0]??cfg.rows).filter(Boolean).map(s=>s.replace(/\u3000/g,' '))
@@ -1453,12 +1474,12 @@ function vmRender(e,cfg){
  const cycle=pages?.length>1
  const full=!style&&cfg.full
  const banner=!style&&(mode===1||mode===2)&&(full||(pages??[rows]).every(pair=>pair.filter(Boolean).length===1))
- const plan=banner?marqueePlan(pages??[rows],mode,speed,hold,loop,e.w,e.h,full):full?fullPlan(pages??[rows],mode,speed,hold,loop,Math.max(1,Math.min(64,Math.floor(1.13*e.w/e.h)))):cycle?playlist(pages,mode,speed,hold,loop,cols):!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
- const lines=style===3?[cfg.limit]:style?[symbols[style]]:plan?captionFrame(plan,0):rows
+ const plan=banner?marqueePlan(pages??[rows],mode,speed,hold,loop,e.w-reserved,e.h,full):full?fullPlan(pages??[rows],mode,speed,hold,loop,Math.max(1,Math.min(64,Math.floor(1.13*e.w/e.h)))):cycle?playlist(pages,mode,speed,hold,loop,cols):!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
+ const lines=style===3?[]:style?[symbols[style]]:plan?captionFrame(plan,0):rows
  e.hue=style?(style===2||style===3?1:3):color+1
  const tint=vmColors[e.hue-1]
  const longest=plan?plan.width??cols:Math.max(1,...lines.map(s=>Array.from(s).length))
- const scale=banner?Math.min(3.55*e.h,3.91*e.w/longest):arrow ? .92*ledScale*Math.min(e.w,e.h) : style===3?Math.min(2.9*e.h,3.1*e.w/cfg.limit.length):style?3.15*Math.min(e.w,e.h):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
+ const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/longest):arrow ? .92*ledScale*Math.min(e.w,e.h) : style?3.15*Math.min(e.w,e.h):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
  const [x,z]=normals[e.face],depth=.334
  e.text=[]
  e.panelView={face:e.face,depth,range:Infinity,parts:e.text}
@@ -1467,8 +1488,9 @@ function vmRender(e,cfg){
  for(const [i,line] of lines.entries()){
   const size=scale
   const y=e.y+.5+(arrow ? .107 : .096)*size+(style?0:(lines.length-1-2*i)*.218*e.h)
-  addSignRow(e.d,e,e.face,x,z,depth,y,size,arrow ? line : (style===3?'§e':tint)+(line||' '),arrow)
+  addSignRow(e.d,e,e.face,x,z,depth,y,size,arrow ? line : tint+(line||' '),arrow,reserved/2)
  }
+ if(combined||style===3)addLimit(e,String(cfg.limit),combined?(reserved-e.w)/2:0)
  setAudience(e.d,e,e.panelView)
 }
 function vmWake(e,config,level){
@@ -1560,20 +1582,22 @@ async function vmPanel(p,b){
  const style=()=>choice.getData()
  const multi=flag(!!cfg.pages),sync=flag(!!cfg.signal),full=flag(!!cfg.full)
  const text=new ObservableBoolean(false),more=new ObservableBoolean(false),playback=new ObservableBoolean(false)
- const speedLimit=new ObservableBoolean(false),play=new ObservableBoolean(false)
+ const colored=new ObservableBoolean(false),combined=new ObservableBoolean(false),speedLimit=new ObservableBoolean(false),play=new ObservableBoolean(false)
  const motion=new ObservableNumber(cfg.mode??0,{clientWritable:true})
  const mode=()=>motion.getData()
  function refresh(){
   text.setData(style()===0)
-  speedLimit.setData(style()===3)
+  combined.setData(style()===6)
+  colored.setData(style()===0||style()===6)
+  speedLimit.setData(style()===3||style()===6)
   more.setData(style()===0&&multi.getData())
   playback.setData(style()===0||sync.getData())
-  play.setData(playback.getData()&&(mode()!==0||more.getData()||full.getData()))
+  play.setData(style()===6||playback.getData()&&(mode()!==0||more.getData()||full.getData()))
  }
  for(const state of [choice,multi,sync,motion,full])state.subscribe(refresh)
  refresh()
  const select=(name,v,items,visible)=>f.dropdown(name,v,items.map((label,value)=>({label,value})),visible?{visible}:{})
- select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道'])
+ select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道','左侧限速＋右侧滚动提示'])
  const input=(name,initial,visible)=>{
   const v=new ObservableString(initial,{clientWritable:true})
   f.textField(name,v,{visible})
@@ -1582,19 +1606,21 @@ async function vmPanel(p,b){
   return read
  }
  f.label('每行最多 128 字。只填一行时自动居中。',{visible:text})
- const top=input('上行',cfg.rows?.[0]??'',text),bottom=input('下行',cfg.rows?.[1]??'',text)
+ f.label('上行用作右侧滚动提示。屏宽至少为高度的 3 倍。',{visible:combined})
+ const top=input('上行',cfg.rows?.[0]??'',colored),bottom=input('下行',cfg.rows?.[1]??'',text)
  const preview=new ObservableString('')
  function updatePreview(){
   const lines=[top(),bottom()].filter(Boolean)
-  preview.setData(lines.length?'§b文字预览§r\n'+lines.join(full.getData()?'  →  ':'\n'):'输入文字后可在这里预览。')
+  preview.setData(lines.length?'§b文字预览§r\n'+lines.join(full.getData()||mode()===5?'  →  ':'\n'):'输入文字后可在这里预览。')
  }
- for(const state of [top.source,bottom.source,full])state.subscribe(updatePreview)
+ for(const state of [top.source,bottom.source,full,motion])state.subscribe(updatePreview)
  updatePreview()
  f.label(preview,{visible:text})
  const limit=input('限速（1–199 km/h）',cfg.limit??'100',speedLimit)
- const color=dropdown(f,'文字颜色',['红','黄','绿','白','青','橙'],cfg.color??0,text)
+ const hint=top
+ const color=dropdown(f,'文字颜色',['红','黄','绿','白','青','橙'],cfg.color??0,colored)
  f.toggle('满屏大字',full,{visible:text})
- f.label('单行横滚自动放大。开启后每行单独播放，关闭后上下两行一起显示。',{visible:text})
+ f.label('单行横滚自动放大。开启后每行单独播放，翻页始终按上行、下行依次播放。',{visible:text})
  f.toggle('添加轮播内容',multi,{visible:text})
  f.label('上面是第 1 屏。最多 5 屏，留空自动跳过。',{visible:more})
  const pages=Array.from({length:4},(_,i)=>[0,1].map(j=>input('第 '+(i+2)+' 屏 · '+(j?'下行':'上行'),cfg.pages?.[i]?.[j]??'',more)))
@@ -1625,12 +1651,13 @@ async function vmPanel(p,b){
   })
  }
  function saveBoard(one=false){
-  if(!Number.isInteger(style())||style()<0||style()>5||!Number.isInteger(mode())||mode()<0||mode()>6)throw Error('请重新选择显示内容和播放方式。')
-  const rows=[top(),bottom()]
+  if(!Number.isInteger(style())||style()<0||style()>6||!Number.isInteger(mode())||mode()<0||mode()>6)throw Error('请重新选择显示内容和播放方式。')
+  const rows=style()===6?[hint(),'']:[top(),bottom()]
+  if(style()===6&&(!hint()||one||r.w<3*r.h))throw Error('请填写提示，并选择宽度至少为高度 3 倍的整屏。')
   const extra=multi.getData()?pages.map(pair=>pair.map(get=>get())):undefined
   const signal=sync.getData()?{group:group(),texts:signals.map(get=>get())}:undefined
   if([...rows,...(extra?.flat()??[]),...(signal?.texts??[])].some(s=>Array.from(s).length>128||/[§\x00-\x1f]/.test(s)))throw Error('每行最多 128 字，请勿输入格式符或控制符。')
-  if(style()===3&&!/^[1-9]\d?$|^1\d\d$/.test(limit()))throw Error('限速请填 1–199 的整数。')
+  if((style()===3||style()===6)&&!/^[1-9]\d?$|^1\d\d$/.test(limit()))throw Error('限速请填 1–199 的整数。')
   if(!style()&&!signal&&!extra?.flat().some(Boolean)&&!rows.some(Boolean)){
    if(one)throw Error('请先填写单格内容。')
    if(old)vmForget(old)
@@ -1638,7 +1665,7 @@ async function vmPanel(p,b){
   }
   const target=one?vmScan(b,false,true).r:r
   if(one&&old)vmRemove(old,b.location)
-  vmSave(target,one?undefined:old,{full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
+  vmSave(target,one?undefined:old,{full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
   p.sendMessage('已保存 '+target.w+' × '+target.h+' 情报板。'+(signal&&!cfg.follow?'请在控制箱的情报板联动中点选此屏。':''))
  }
  button('保存整屏',()=>saveBoard())
@@ -2077,7 +2104,7 @@ async function devicePanel(p,b,chosen=null,draft=null){
  }
  if(kind===9){
   f.label('字幕仅在屏幕正面显示。若朝向不对，可展开下方方向设置。')
-  f.label('静态每行 6 字，单栏可自动分两行。动态每种灯色共 64 字，横向按行滚动，纵向和翻页每 6 字换行。留空熄屏。')
+  f.label('静态每行 6 字，单栏可自动分两行。动态每种灯色共 64 字，横向按行滚动，翻页先播上行，再播下行，每页最多 6 字。留空熄屏。')
   for(const [i,label] of ['红灯','黄灯','绿灯'].entries()){
    const msg=(draft?.captions??local.captions??captions)[i]
    const rows=(draft?.motion??local.motion)?.[i]?.[0]?msg.split('\n'):captionRows(msg)
