@@ -49,7 +49,18 @@ def brand(root):
         cubes=doc['minecraft:geometry'][0]['bones'][0]['cubes']
         w,_,d=cubes[0]['size']
         # Lower right of the clear panel between the rear vents.
-        cubes.append(dict(origin=[-w*.41,6.24,d/2+.014],size=[2.25,1.125,.01],
+        # Tile the rear around the plate. No underlying face at the same depth.
+        del cubes[0]['uv']['south']
+        x=-w*.41
+        def rear(l,b,r,t):
+            uv=[4+72*(l/w+.5),154+92*(15.325-t)/14.65]
+            cubes.append(dict(origin=[l,b,d/2-.01],size=[r-l,t-b,.01],
+                uv={'south':dict(uv=uv,uv_size=[72*(r-l)/w,92*(t-b)/14.65])}))
+        rear(-w/2,.675,w/2,6.24)
+        rear(-w/2,7.365,w/2,15.325)
+        rear(-w/2,6.24,x,7.365)
+        rear(x+2.25,6.24,w/2,7.365)
+        cubes.append(dict(origin=[x,6.24,d/2-.01],size=[2.25,1.125,.01],
                           uv={'south':dict(uv=[82,169],uv_size=[172,86])}))
         if k=='box':
             from copy import deepcopy
@@ -78,8 +89,10 @@ def brand(root):
         for j,line in enumerate(small):
             for i,bit in enumerate(line):
                 if bit=='1':a.putpixel((x+i,y+j),color)
+    im.paste(0,(138,1,172,7))
+    im.paste(13,(139,2,171,6))
     mini(im,150,1,0)
-    face('solar',17,'south',(136,0,38,8))
+    face('solar',14,'south',(136,0,38,8))
     save(im,'signal')
     im=load('column')
     im.paste(1,(48,4,72,130))

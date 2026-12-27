@@ -9,11 +9,11 @@ def put(p,obj):
  p.parent.mkdir(exist_ok=True,parents=True)
  p.write_text(json.dumps(obj,ensure_ascii=False,separators=(',',':')),encoding='utf8')
 def uid(i):return 'ca36ea42-b162-44f5-8db0-e964c466a10'+str(i)
-v=[1,6,7]
+v=[1,6,15]
 def mod(i,t):return dict(uuid=uid(i),type=t,version=v)
 for pack in ('BP','RP'):
  bp=pack=='BP'
- m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.6.7',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
+ m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.6.15',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
  if bp:
   m['modules'].append(dict(mod(4,'script'),language='javascript',entry='scripts/main.js'))
   m['dependencies']=[dict(uuid=uid(0),version=v),dict(module_name='@minecraft/server',version='2.11.0'),dict(module_name='@minecraft/debug-utilities',version='1.0.0-beta'),dict(module_name='@minecraft/server-ui',version='2.4.0-beta')]
@@ -135,6 +135,19 @@ for page in [0xea,0xeb]:
    if line:ImageDraw.Draw(mask).line(line,1,width=5)
    else:ImageDraw.Draw(mask).ellipse((10,10,21,21),1)
    stamp(210+j,mask,5)
+  # Dedicated, tightly framed column glyphs. The same 64px cutout drives the mesh.
+  for i,j in enumerate([5,6,9]):
+   u=j*100+18
+   stamp(216+i,overlay.crop((u,658,u+64,722)),1 if not i else 3)
+  # Lane arrows occupy 28 pixels of a 32-pixel cell.
+  for slot,points in enumerate([
+   [(13,2),(18,2),(18,18),(25,11),(29,15),(16,29),(15,29),(2,15),(6,11),(13,18)],
+   [(24,2),(29,7),(14,22),(27,22),(27,29),(2,29),(2,4),(9,4),(9,17)]
+  ],220):
+   mask=Image.new('1',(32,32))
+   ImageDraw.Draw(mask).polygon(points,fill=1)
+   stamp(slot,mask,3)
+  stamp(222,mask.transpose(Image.Transpose.FLIP_LEFT_RIGHT),3)
   for style in range(10):
    u=style*100+2
    for col in range(3):stamp(176+style*3+col,overlay.crop((u,642,u+96,738)),1+col)
@@ -340,7 +353,7 @@ equipment(root,put,blocks,names,perms,terrain)
 from gantry import gantries,parts as gantry_parts
 gantries(root,put,blocks,names,terrain,perms)
 put('RP/textures/terrain_texture.json',terrain)
-items=['lds:'+k for k in ['round','solar','left','through','right','uturn','ped','timer','bike','bike_left','screen','ped_button','tram',*devices,'ped_column','pole','arm_x',*gantry_parts,'vms',*roadside,'rail_base','rail_signal','box','large_box']]
+items=['lds:'+k for k in ['round','solar','left','through','right','uturn','ped','timer','bike','bike_left','screen','ped_button','tram',*devices,'ped_column','ped_base','pole','arm_x',*gantry_parts,'vms',*roadside,'rail_base','rail_signal','box','large_box']]
 group=dict(group_identifier=dict(icon=items[0],name='lds:signals'),items=items)
 put('BP/item_catalog/crafting_item_catalog.json',{'format_version':'1.21.60','minecraft:crafting_items_catalog':{'categories':[dict(category_name='construction',groups=[group])]}})
 names=[line.replace('=LD Signal · ','=LD Signal · XC-01 · ',1) if line.startswith('tile.lds:') else line for line in names]

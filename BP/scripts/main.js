@@ -410,10 +410,13 @@ function columnRows(plan,i){
  const chars=plan.chars.slice(i,i+6)
  return Array.from({length:6},(_,j)=>chars[j]||'')
 }
-function addSignRow(d,e,face,x,z,depth,y,scale,line){
-   const text=new DebugText({dimension:d,x:e.x+.5-x*depth+z*.012*scale,y,z:e.z+.5-z*depth-x*.012*scale},line)
+// DebugText faces north at zero yaw. Order matches directions, not player yaw.
+const textYaw=[0,90,180,-90]
+function addSignRow(d,e,face,x,z,depth,y,scale,line,icon=false){
+   const shift=(icon?-.025:.012)*scale
+   const text=new DebugText({dimension:d,x:e.x+.5-x*depth+z*shift,y,z:e.z+.5-z*depth-x*shift},line)
    text.useRotation=true
-   text.rotation={x:0,y:[180,90,0,-90][face],z:0}
+   text.rotation={x:0,y:textYaw[face],z:0}
    text.depthTest=true
    if("textBackfaceVisible" in text)text.textBackfaceVisible=false
    if("backfaceVisible" in text)text.backfaceVisible=false
@@ -438,7 +441,8 @@ function drawText(d,b,e,n){
  if(!rows.length){clearText(e);return}
  const color=['','§c','§e','§a'][n]
  const longest=plan?6:Math.max(...rows.map(t=>Array.from(t).length))
- const scale=column?.50:Math.min(rows.length===2?1.31:1.65,6.42/longest)
+ const sections=column?e.sections||0:0
+ const scale=column?(sections>1?Math.min(1.85,(sections+5/16)*.50):sections?.68:.50):Math.min(rows.length===2?1.31:1.65,6.42/longest)
  const old=e.playback
  if(e.text?.length!==rows.length||!!old!==!!plan||!plan&&e.panelScale!==scale)clearText(e)
  playing.delete(e)
@@ -449,13 +453,15 @@ function drawText(d,b,e,n){
   const [x,z]=normals[face]
   e.text=[]
   screens.set(e,d)
-  const depth=column?-.14:.522
+  const depth=column?-.15:.522
   e.panelView={face,depth,range:Infinity,parts:e.text}
   // DebugText anchors above the visual centre of its glyphs. Calibrated from
   // the 1-block panel: 82 px of vertical drift at 735 px/block and scale 7/6.
+  const center=sections?(5/16-sections)/2:.5
+  const pitch=sections?(sections+5/16)/6:.15
   for(const [i,row] of rows.entries()){
    // Each row shares the same optical centre, including asymmetric 4+3 captions.
-   const y=e.y+(column?9.1/16:.5)+.096*scale+(rows.length-1-2*i)*(column?.073:.188)
+   const y=e.y+center+.096*scale+(rows.length-1-2*i)*(column?pitch/2:.188)
    addSignRow(d,e,face,x,z,depth,y,scale,color+(row||' '))
   }
   setAudience(d,e,e.panelView)
@@ -466,6 +472,42 @@ function drawText(d,b,e,n){
   }
  }
  if(plan)resumeCaption(e)
+}
+// Join the contiguous bases on placement, wake or rotation, never per second.
+function columnPair(d,p,head){
+ let count=0
+ const min=d.heightRange?.min??-64
+ for(let y=p.y-1;y>=min;y--){
+  const base=d.getBlock({x:p.x,y,z:p.z})
+  if(base?.typeId!=='lds:ped_base')break
+  count++
+  const a=base.permutation
+  let next=a
+  if(!!a.getState('lds:panel')!==!!head)next=a.withState('lds:panel',!!head)
+  const dir=head?.permutation.getState(vmDir)
+  if(dir&&a.getState(vmDir)!==dir)next=next.withState(vmDir,dir)
+  if(next!==a)base.setPermutation(next)
+ }
+ const tall=count>0
+ if(head&&!!head.permutation.getState('lds:tall')!==tall)
+  head.setPermutation(head.permutation.withState('lds:tall',tall))
+ return count
+}
+function baseChanged(d,p){
+ const pos={x:p.x,y:p.y+1,z:p.z}
+ const max=d.heightRange?.max??320
+ let head
+ while(pos.y<max){
+  head=d.getBlock(pos)
+  if(head?.typeId!=='lds:ped_base')break
+  pos.y++
+ }
+ if(head?.typeId!==kinds[16])return
+ columnPair(d,pos,head)
+ const c=ownerAt(d,pos),e=deviceAt(c,pos)
+ if(e?.kind===16){
+  clearText(e);forgetAspect(e);c.dirty=true;render(c,half())
+ }
 }
 function paint(d,e,n){
  if(e.len)return paintRun(d,e,n)
@@ -478,6 +520,7 @@ function paint(d,e,n){
   const b=d.getBlock(e)
   if(!b||b.typeId!==kinds[e.kind]){clearText(e);e.last=-1;e.retry=true;return}
   if(e.kind===9){drawText(d,b,e,n);e.blankCaption=!e.text;e.last=n;e.retry=false;return}
+  if(e.kind===16&&(e.last===-1||e.sections===undefined))e.sections=columnPair(d,e,b)
   const original=b.permutation
   e.face=directions.indexOf(original.getState('minecraft:cardinal_direction'))
   let a=original
@@ -604,7 +647,7 @@ function drainDigits(){
     }catch{}
    }
    const previous=h.digits
-   audience(h.d,e,face,.54,2304,h.audience,h,now)
+   audience(h.d,e,face,ledDepth(e,false),2304,h.audience,h,now)
    if(previous!==h.digits)audienceDirty=true
    if(!h.digits.length){cost.cancel++;h.retryDigit=true;continue}
    drawLED(h,e,n,true)
@@ -624,12 +667,15 @@ function clearLED(e){
 }
 const nobody=[]
 // An array replaces the per-device Map. One audience per emitting face.
+function ledDepth(e,solar){
+ return solar?-.167:e.kind===16?-.147:.54
+}
 function syncFace(d,e,host,face,solar){
  const slot=solar?face:0
  const prev=solar?host.faces[slot]:host.audience
  const small=!solar&&e.kind!==5&&e.kind!==6&&e.kind!==11
  const oldDigits=host.digits
- const list=audience(d,e,face,solar?-.167:.54,solar?1024:2304,prev,small?host:null)
+ const list=audience(d,e,face,ledDepth(e,solar),solar?1024:2304,prev,small?host:null)
  if(list===prev&&oldDigits===host.digits)return false
  if(oldDigits!==host.digits&&!host.digits?.length)cancelDigit(e)
  if(solar)host.faces[slot]=list
@@ -694,7 +740,8 @@ function audience(d,e,face,depth,range,prev,small,current){
   const panel=range===Infinity,side=Math.abs(dx*z-dz*x)
   if(v.rtx){
    const rise=v.eye.y-e.y-(depth<0?1.36:.5)
-   if(front<.55*side||rise>.56*front||rise < -1.1*front)continue
+   const hood=depth>0&&!e.vm
+   if(front<(hood?.82:.55)*side||rise>(hood?.32:.56)*front||rise < -1.1*front)continue
    if(panel&&blockedPanel(d,e,v,x,z,depth))continue
   }else if(!panel&&front<.18*side)continue
   // Shared immutable-by-convention audience for an isolated viewer.
@@ -772,12 +819,12 @@ function glyph(host,e,slot,face,h,code,width,solar=false){
   return
  }
  if(prev)dropLED(host,slot)
- const [x,z]=normals[face],depth=solar?-.167:.54
+ const [x,z]=normals[face],depth=ledDepth(e,solar)
  const loc={dimension:d,x:e.x+.5-depth*x-z*.025*scale,
   y:e.y+.5+h+.107*scale,z:e.z+.5-depth*z+x*.025*scale}
  const stamp6=profileUntil>=0?Date.now():0;const text=new DebugText(loc,String.fromCharCode(code));if(stamp6)cost.text+=Date.now()-stamp6
  text.useRotation=true
- text.rotation={x:0,y:[180,90,0,-90][face],z:0}
+ text.rotation={x:0,y:textYaw[face],z:0}
  text.depthTest=true
  if("textBackfaceVisible" in text)text.textBackfaceVisible=false
  if("backfaceVisible" in text)text.backfaceVisible=false
@@ -795,7 +842,7 @@ function ledError(e,err){
  if(!ledWarning){console.warn('LD Signal LED '+String(err));ledWarning=true}
 }
 function illuminate(d,e,n,box){
- if(e.kind===9||e.kind>=12)return
+ if(e.kind===9||e.kind>=12&&e.kind!==16)return
  if(!n||!normals[e.face]||!nearLED(d,e)){clearLED(e);return}
  try{
   let host=e.led
@@ -812,6 +859,12 @@ function illuminate(d,e,n,box){
  }catch(err){ledError(e,err)}
 }
 function drawLED(host,e,n,ready=false){
+  if(e.kind===16){
+   const aspect=Math.floor(n/160),seconds=n%160,tall=e.sections>0
+   glyph(host,e,0,e.face,(tall?19:21.9)/16-.5,aspect===4?0:0xead7+aspect,(tall?8:3.4)/16)
+   if(host.digits?.length)glyph(host,e,1,e.face,(tall?10:18)/16-.5,seconds?(aspect===1?0xea00:0xeb00)+seconds:0,4.48*(tall?1.65:.6)/16)
+   return
+  }
   if(e.kind===11){
    glyph(host,e,0,e.face,n===1?.5859375:n===2?0:-.5859375,0xead1+n,.525)
    return
@@ -937,7 +990,7 @@ function render(c,t){
     if(e.retry)c.retry=true
     continue
    }
-   const value=e.kind===16?columnValue(c.mode===1?0:code,t,e.show):
+   const value=e.kind===16?columnValue(c.mode===1?0:code,t,e.show,e.single):
     e.kind===6?timerValue(code,e.show,e.single,e.timerFilter??=settingsAt(c.d,e).timerFilter??0):
     c.mode===1&&e.kind===5?0:visual(code,e.kind,e.show,t,e.single,e.group)
    const stamp3=profileUntil>=0?Date.now():0;paint(c.d,e,value);if(stamp3)cost.paint+=Date.now()-stamp3
@@ -1215,29 +1268,51 @@ function playlist(pages,mode,speed,hold,loop,cols){
  const period=mode?parts[0].period:[80,60,40][speed]
  return {parts,height,width,mode,period,hold:hold*20,loop,count:parts.reduce((n,p)=>n+p.count,0)}
 }
+// One reusable DebugText row for every full-height page, including vertical playback.
+function fullPlan(pages,mode,speed,hold,loop,cols){
+ const chunks=[]
+ for(const page of pages)for(const line of page){
+  const chars=Array.from(line.replace(/\u3000/g,' '))
+  if(!chars.length)continue
+  if(!mode||mode<=2)chunks.push(chars)
+  else for(let i=0;i<chars.length;i+=cols)chunks.push(chars.slice(i,i+cols))
+ }
+ if(!chunks.length)return null
+ if(mode===4)chunks.reverse()
+ const step=[15,10,5][speed]
+ const period=[ [80,60,40][speed],step,step,step*2,step*2,step*4,step ][mode]
+ const parts=chunks.map(chars=>{
+  const count=mode===6?2:mode===1||mode===2?Math.max(1,chars.length-cols+1):1
+  return {mode,height:1,columns:cols,lines:[mode===1||mode===2?chars:chars.join('')],count,reverse:mode===2}
+ })
+ const width=mode?cols:Math.max(...chunks.map(c=>c.length))
+ return {mode,parts,height:1,width,period,hold:hold*20,loop,count:parts.reduce((n,p)=>n+p.count,0)}
+}
 function vmRender(e,cfg){
  const {mode=0,color=0,speed=1,hold=0,loop=true,style=0}=cfg
  const pages=!style&&cfg.pages?[cfg.rows,...cfg.pages].filter(pair=>pair.some(Boolean)).map(pair=>pair.map(s=>s.replace(/\u3000/g,' '))):null
  const rows=(pages?.[0]??cfg.rows).filter(Boolean).map(s=>s.replace(/\u3000/g,' '))
- const symbols=['','↓','×','○','↙','↘']
+ const arrow=style===1||style===4||style===5
+ const symbols=['','\ueadc','×','○','\ueadd','\ueade']
  if(!style&&!rows.length)return
  const cols=Math.min(64,Math.max(2,Math.floor(2.25*e.w/e.h)))
  const cycle=pages?.length>1
- const plan=cycle?playlist(pages,mode,speed,hold,loop,cols):!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
+ const full=!style&&cfg.full
+ const plan=full?fullPlan(pages??[rows],mode,speed,hold,loop,Math.max(1,Math.min(64,Math.floor(1.13*e.w/e.h)))):cycle?playlist(pages,mode,speed,hold,loop,cols):!style&&mode?boardPlan(rows.join('\n'),[mode,speed,hold,loop],cols):null
  const lines=style===3?[cfg.limit]:style?[symbols[style]]:plan?captionFrame(plan,0):rows
  e.hue=style?(style===2||style===3?1:3):color+1
  const tint=vmColors[e.hue-1]
  const longest=plan?plan.width??cols:Math.max(1,...lines.map(s=>Array.from(s).length))
- const scale=style===3?Math.min(2.9*e.h,3.1*e.w/cfg.limit.length):style?3.15*Math.min(e.w,e.h):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
+ const scale=arrow ? .92*ledScale*Math.min(e.w,e.h) : style===3?Math.min(2.9*e.h,3.1*e.w/cfg.limit.length):style?3.15*Math.min(e.w,e.h):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
  const [x,z]=normals[e.face],depth=.334
  e.text=[]
  e.panelView={face:e.face,depth,range:Infinity,parts:e.text}
  screens.set(e,e.d)
- if(plan)e.playback=Object.assign(plan,{index:0,remaining:plan.period+hold*20,color:tint,rows:lines})
+ if(plan&&(!full||plan.count>1))e.playback=Object.assign(plan,{index:0,remaining:plan.period+hold*20,color:tint,rows:lines})
  for(const [i,line] of lines.entries()){
   const size=scale
-  const y=e.y+.5+.096*size+(style?0:(lines.length-1-2*i)*.218*e.h)
-  addSignRow(e.d,e,e.face,x,z,depth,y,size,(style===3?'§e':tint)+(line||' '))
+  const y=e.y+.5+(arrow ? .107 : .096)*size+(style?0:(lines.length-1-2*i)*.218*e.h)
+  addSignRow(e.d,e,e.face,x,z,depth,y,size,arrow ? line : (style===3?'§e':tint)+(line||' '),arrow)
  }
  setAudience(e.d,e,e.panelView)
 }
@@ -1325,34 +1400,63 @@ async function vmPanel(p,b){
  const {r,old}=vmScan(b,true)
  const cfg=old?JSON.parse(world.getDynamicProperty(old.id)):{}
  const f=new CustomForm(p,'电子情报板 · '+r.w+' × '+r.h)
- f.label('每行最多 128 字。相邻小屏请先锁定原屏尺寸，再放新屏。')
- const style=dropdown(f,'内容',['自定义文字','向下通行箭头','红叉','限速数字','向左下并道','向右下并道'],cfg.style??0)
+ const flag=v=>new ObservableBoolean(v,{clientWritable:true})
+ const choice=new ObservableNumber(cfg.style??0,{clientWritable:true})
+ const style=()=>choice.getData()
+ const multi=flag(!!cfg.pages),sync=flag(!!cfg.signal),full=flag(!!cfg.full)
+ const text=new ObservableBoolean(false),more=new ObservableBoolean(false),playback=new ObservableBoolean(false)
+ const speedLimit=new ObservableBoolean(false),play=new ObservableBoolean(false)
+ const motion=new ObservableNumber(cfg.mode??0,{clientWritable:true})
+ const mode=()=>motion.getData()
+ function refresh(){
+  text.setData(style()===0)
+  speedLimit.setData(style()===3)
+  more.setData(style()===0&&multi.getData())
+  playback.setData(style()===0||sync.getData())
+  play.setData(playback.getData()&&(mode()!==0||more.getData()||full.getData()))
+ }
+ for(const state of [choice,multi,sync,motion,full])state.subscribe(refresh)
+ refresh()
+ const select=(name,v,items,visible)=>f.dropdown(name,v,items.map((label,value)=>({label,value})),visible?{visible}:{})
+ select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道'])
  const input=(name,initial,visible)=>{
   const v=new ObservableString(initial,{clientWritable:true})
-  f.textField(name,v,visible?{visible}:{})
-  f.label(v,visible?{visible}:{})
-  return ()=>v.getData().replace(/\u3000/g,' ').trim()
+  f.textField(name,v,{visible})
+  const read=()=>v.getData().replace(/\u3000/g,' ').trim()
+  read.source=v
+  return read
  }
- const top=input('第一行',cfg.rows?.[0]??''),bottom=input('第二行',cfg.rows?.[1]??'')
- const limit=input('限速数字（1–199）',cfg.limit??'100')
- const color=dropdown(f,'文字颜色',['红','黄','绿','白','青','橙'],cfg.color??0)
- const mode=dropdown(f,'文字播放',['静态','向左','向右','向上','向下','翻页','闪烁'],cfg.mode??0)
- const speed=dropdown(f,'速度',['慢','正常','快'],cfg.speed??1)
- const hold=dropdown(f,'首尾停留',['0 秒','1 秒','2 秒','3 秒','4 秒','5 秒'],cfg.hold??0)
- const loop=new ObservableBoolean(cfg.loop??true,{clientWritable:true})
- f.toggle('循环播放',loop)
- const enabled=new ObservableBoolean(cfg.enabled!==false,{clientWritable:true})
- f.toggle('开启显示（关闭保留内容）',enabled)
- const lock=new ObservableBoolean(cfg.lock??false,{clientWritable:true})
- f.toggle('锁定屏幕尺寸，允许相邻独立屏',lock)
- const multi=new ObservableBoolean(!!cfg.pages,{clientWritable:true})
- f.toggle('五屏轮播 · 上方两行为第 1 屏，跳过空屏',multi)
- const pages=Array.from({length:4},(_,i)=>[0,1].map(j=>input('第 '+(i+2)+' 屏 · '+(j?'下行':'上行'),cfg.pages?.[i]?.[j]??'',multi)))
- const sync=new ObservableBoolean(!!cfg.signal,{clientWritable:true})
- f.toggle('跟随信号灯 · 优先于轮播，需控制箱联动',sync)
+ f.label('每行最多 128 字。只填一行时自动居中。',{visible:text})
+ const top=input('上行',cfg.rows?.[0]??'',text),bottom=input('下行',cfg.rows?.[1]??'',text)
+ const preview=new ObservableString('')
+ function updatePreview(){
+  const lines=[top(),bottom()].filter(Boolean)
+  preview.setData(lines.length?'§b文字预览§r\n'+lines.join(full.getData()?'  →  ':'\n'):'输入文字后可在这里预览。')
+ }
+ for(const state of [top.source,bottom.source,full])state.subscribe(updatePreview)
+ updatePreview()
+ f.label(preview,{visible:text})
+ const limit=input('限速（1–199 km/h）',cfg.limit??'100',speedLimit)
+ const color=dropdown(f,'文字颜色',['红','黄','绿','白','青','橙'],cfg.color??0,text)
+ f.toggle('满屏大字',full,{visible:text})
+ f.label('开启后每行单独播放，关闭后上下两行一起显示。',{visible:text})
+ f.toggle('添加轮播内容',multi,{visible:text})
+ f.label('上面是第 1 屏。最多 5 屏，留空自动跳过。',{visible:more})
+ const pages=Array.from({length:4},(_,i)=>[0,1].map(j=>input('第 '+(i+2)+' 屏 · '+(j?'下行':'上行'),cfg.pages?.[i]?.[j]??'',more)))
+ select('播放方式',motion,['固定显示','向左滚动','向右滚动','向上滚动','向下滚动','翻页','闪烁'],playback)
+ const speed=dropdown(f,'播放速度',['慢','正常','快'],cfg.speed??1,play)
+ const hold=dropdown(f,'停留时间',['0 秒','1 秒','2 秒','3 秒','4 秒','5 秒'],cfg.hold??0,play)
+ const loop=flag(cfg.loop??true)
+ f.toggle('循环播放',loop,{visible:play})
+ f.label('§b信号灯联动§r')
+ f.toggle('按灯色切换字幕',sync)
+ f.label(cfg.follow?'联动字幕优先显示。关闭联动后恢复上方内容。':'保存后，在控制箱选择「情报板联动」，再点这块屏。',{visible:sync})
  const group=dropdown(f,'跟随哪组灯',labels,cfg.signal?.group??0,sync)
- const signals=captions.map((msg,i)=>input(['红灯','黄灯','绿灯'][i]+'字幕',cfg.signal?.texts[i]??msg,sync))
- f.label('联动通知优先。常规文字按播放方式轮播，静态多屏每屏至少停留 2 秒。')
+ const signals=captions.map((msg,i)=>input(['红灯时显示','黄灯时显示','绿灯时显示'][i],cfg.signal?.texts[i]??msg,sync))
+ f.label('§b屏幕设置§r')
+ const enabled=flag(cfg.enabled!==false),lock=flag(!!cfg.lock)
+ f.toggle('亮屏（关闭后保留内容）',enabled)
+ f.toggle('锁定尺寸，旁边的新屏单独设置',lock)
  function button(title,fn){
   f.button(title,()=>{
    try{
@@ -1366,6 +1470,7 @@ async function vmPanel(p,b){
   })
  }
  function saveBoard(one=false){
+  if(!Number.isInteger(style())||style()<0||style()>5||!Number.isInteger(mode())||mode()<0||mode()>6)throw Error('请重新选择显示内容和播放方式。')
   const rows=[top(),bottom()]
   const extra=multi.getData()?pages.map(pair=>pair.map(get=>get())):undefined
   const signal=sync.getData()?{group:group(),texts:signals.map(get=>get())}:undefined
@@ -1378,7 +1483,7 @@ async function vmPanel(p,b){
   }
   const target=one?vmScan(b,false,true).r:r
   if(one&&old)vmRemove(old,b.location)
-  vmSave(target,one?undefined:old,{pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
+  vmSave(target,one?undefined:old,{full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
   p.sendMessage('已保存 '+target.w+' × '+target.h+' 情报板。'+(signal&&!cfg.follow?'请在控制箱的情报板联动中点选此屏。':''))
  }
  button('保存整屏',()=>saveBoard())
@@ -1515,6 +1620,11 @@ function detach(c,p,broken=false){
   save(c)
 }
 world.afterEvents.playerBreakBlock.subscribe(({block:b,brokenBlockPermutation:old})=>{
+  if(old.type.id===kinds[16])columnPair(b.dimension,b.location,null)
+  if(old.type.id==='lds:ped_base'){
+   columnPair(b.dimension,b.location,null)
+   baseChanged(b.dimension,b.location)
+  }
   if(old.type.id==='lds:pole'||old.type.id==='lds:led_pole')joinArms(b.dimension,b.location)
   if(old.type.id===vmType){const sign=vmAt(b.dimension,b.location);if(sign)vmRemove(sign,b.location);return}
   if(old.type.id===fillId){trackFill(b.dimension,b.location,false);return}
@@ -1549,7 +1659,7 @@ const radius=c=>c.large?72:48
 const cabinetName=c=>c.large?'大型控制箱':'小型控制箱'
 const fits=(c,p)=>!c.solar&&dist(c.p,p)<=radius(c)**2
 const coords=p=>[p.x,p.y,p.z].join(', ')
-const hasDigits=k=>k!==5&&k<9
+const hasDigits=k=>k===16||k!==5&&k<9
 const displayKey=(d,p)=>'display:'+key(d,p)
 const captions=['请按信号通行','停止进入待行区','左转进入待行区']
 function settingsAt(d,p){
@@ -1695,6 +1805,16 @@ function collect(c,p){
  }
 }
 world.afterEvents.playerPlaceBlock.subscribe(({block:b,player:p})=>{
+ if((b.typeId==='lds:ped_base'||b.typeId===kinds[16])&&b.location.y>(b.dimension.heightRange?.min??-64)){
+  const {x,y,z}=b.location
+  const below=b.dimension.getBlock({x,y:y-1,z})
+  if(below?.typeId==='lds:ped_base'&&below!==b){
+   const dir=directions.indexOf(below.permutation.getState(vmDir))
+   if(dir>=0)orient(b,dir)
+  }
+ }
+ if(b.typeId==='lds:ped_base'){baseChanged(b.dimension,b.location);return}
+ if(b.typeId===kinds[16])columnPair(b.dimension,b.location,b)
  if(['lds:led_arm','lds:led_pole','lds:pole'].includes(b.typeId))joinArms(b.dimension,b.location,b)
  if(b.typeId===vmType){if(vmCells.size)vmExtend(b);return}
  if(b.typeId===fillId){setFill(b,0);return}
@@ -1869,7 +1989,7 @@ async function devicePanel(p,b,chosen=null,draft=null){
   const previous=world.getDynamicProperty(displayKey(d,pos))
   const face=directions.indexOf(block.permutation.getState('minecraft:cardinal_direction'))
   try{
-   world.setDynamicProperty(displayKey(d,pos),kind===16?JSON.stringify({captions:data.captions,scroll:data.scroll,speed:data.speed}):
+   world.setDynamicProperty(displayKey(d,pos),kind===16?JSON.stringify({single:data.single,captions:data.captions,scroll:data.scroll,speed:data.speed}):
     kind===6&&data.timerFilter?JSON.stringify({timerFilter:data.timerFilter,single:data.single}):kind===9?JSON.stringify({captions:data.captions,motion:data.motion.some(m=>m[0])?data.motion:undefined}):data.single?'{"single":true}':undefined)
    if(kind<12||kind===16)orient(block,data.direction)
    link(d,pos,kind,next,data)
@@ -1928,7 +2048,7 @@ function signAspect(c,g){
 function signalContent(e,c){
  const cfg=e.signalConfig,n=e.aspect=signAspect(c,cfg.signal.group)
  const msg=cfg.signal.texts[n-1]
- return msg?{...cfg,rows:cfg.mode?[msg]:captionRows(msg),style:0,pages:undefined,color:n-1}:{enabled:false}
+ return msg?{...cfg,rows:cfg.mode||cfg.full?[msg]:captionRows(msg),style:0,pages:undefined,color:n-1}:{enabled:false}
 }
 function syncSignals(c){
  const linked=signLinks.get(c.id)

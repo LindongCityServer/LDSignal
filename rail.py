@@ -44,35 +44,39 @@ def railway(root,put,blocks,names,perms):
             bones.setdefault(bone,[]).append(c)
             return c
         for i in range(11 if head else 8):
-            cube(0,1+2*i,0,1,2,1,i%2)
+            cube(0,1+2*i,0,1.4,2,1.4,i%2)
         if head:
-            cube(0,22.5,0,1,1,1)
-            cube(0,22.7,-.65,1.7,1.7,.1,front=(0,16,56,56))
-            for angle,z in [(30,-.78),(-30,-1.18)]:
-                cube(0,16.8,z,12,2,.36,1,front=(0,80,240,40)).update(pivot=[0,16.8,z],rotation=[0,0,angle])
-            cube(0,10,0,10,.55,.65,2)
-            for x,y,name in [(-4.5,10,'left'),(4.5,10,'right'),(0,4,'white')]:
-                cube(x,y,-.8,2.7,2.7,2,3)
-                cube(x,y,-1.95,3.9,3.9,.1,front=(56 if not x else 0,16,56,56))
-                cube(x,y,-2.04,3.9,3.9,.04,bone=name,front=(168 if not x else 112,16,56,56))
-                cube(x,y+1.38,-2.4,2.1,.19,1.6)
+            cube(0,22.5,0,1.4,1,1.4)
+            cube(0,22.7,-.9,2.5,2.5,.1,front=(0,16,56,56))
+            for angle,z in [(30,-1),(-30,-1.65)]:
+                cube(0,16.8,z,16,8/3,.36,1,front=(0,80,240,40)).update(pivot=[0,16.8,z],rotation=[0,0,angle])
+            cube(0,9,0,13,.8,.9,2)
+            for x,y,name in [(-6,9,'left'),(6,9,'right'),(0,3,'white')]:
+                cube(x,y,-1,3.8,3.8,2.6,3)
+                off=name+'_off'
+                cube(x,y,-2.5,5.6,5.6,.1,bone=off,front=(56 if not x else 0,16,56,56))
+                cube(x,y,-2.5,5.6,5.6,.1,bone=name,front=(168 if not x else 112,16,56,56))
+                cube(x,y+1.98,-3.2,3,.27,2.3)
                 for side in (-1,1):
-                    cube(x+side*1.17,y+1,-2.35,.25,.82,1.45)
+                    cube(x+side*1.67,y+1.43,-3.2,.36,1.17,2.1)
         else:
             for w,y,h in [(5,.25,.5),(3,.8,.6),(2,1.6,1)]:
                 cube(0,y,0,w,h,w)
             for x in (-1.6,-.3):cube(x,9,.72,.16,13,.16,2)
             for y in range(3,16,2):cube(-.95,y,.72,1.4,.14,.16,2)
-            cube(0,14,-.72,6,2.85,.32,1,front=(0,128,160,76))
+            cube(0,13.8,-1,8,3.8,.32,1,front=(0,128,160,76))
         model=dict(description=dict(identifier=geo,texture_width=256,texture_height=256,visible_bounds_width=2,visible_bounds_height=2,visible_bounds_offset=[0,.75,0]),bones=[dict(name=n,cubes=c) for n,c in bones.items()])
         put('RP/models/blocks/'+k+'.geo.json',{'format_version':'1.21.0','minecraft:geometry':[model]})
         desc=dict(identifier=ident,menu_category=dict(category='construction',group='lds:signals'),traits={'minecraft:placement_direction':dict(enabled_states=['minecraft:cardinal_direction'],y_rotation_offset=180)})
         g=dict(identifier=geo)
-        w=13 if head else 6
+        w=16 if head else 8
         comp={'minecraft:geometry':g,'minecraft:material_instances':{'*':dict(texture='ld_rail',render_method='alpha_test',face_dimming=False,ambient_occlusion=0.0)},'minecraft:selection_box':dict(origin=[-w/2,0,-3],size=[w,16,6]),'minecraft:collision_box':[dict(origin=[-1,0,-1],size=[2,16,2])],'minecraft:light_dampening':0}
         rules=perms.copy()
         if head:
             desc['states']={'lds:aspect':[0,1,2]}
             g['bone_visibility']={n:f"q.block_state('lds:aspect') == {i}" for i,n in enumerate(['white','left','right'])}
+            for i,n in enumerate(['white','left','right']):
+                g['bone_visibility'][n+'_off']=f"q.block_state('lds:aspect') != {i}"
+            comp['minecraft:light_emission']=8
             rules.append(dict(condition="q.block_state('lds:aspect') != 0",components={'minecraft:tick':dict(interval_range=[10,10],looping=True),'lds:rail_flash':{}}))
         put('BP/blocks/'+k+'.json',{'format_version':'1.26.60','minecraft:block':dict(description=desc,components=comp,permutations=rules)})

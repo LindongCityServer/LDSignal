@@ -52,5 +52,9 @@ def smart(root, put, blocks, names, perms):
             desc['states']['lds:join']=[0,1,2,3]
             comp['minecraft:geometry']['bone_visibility']={side:f"q.block_state('lds:join') == {i} || q.block_state('lds:join') == 3" for i,side in enumerate(['left','right'],1)}
         rules=perms+[dict(condition=f"q.block_state('lds:s') == {s}",components={'minecraft:material_instances':mat(s)}) for s in (1,2,3)]
+        if flat:
+            # Same light level for red/amber/green; only off changes lighting.
+            for rule in rules[-3:]:
+                rule['components']['minecraft:light_emission']=8 if k=='led_tile' else 7
         put('BP/blocks/'+k+'.json',{'format_version':'1.26.60','minecraft:block':dict(description=desc,components=comp,permutations=rules)})
     return atlas

@@ -71,16 +71,36 @@ console.log('Verified all visible bones, 4–159 s, phases and '+total+' permuta
 const its=['camera','flash','dome','rsu','radar','lidar'].map(k=>'lds:its_'+k)
 const catalog=JSON.parse(fs.readFileSync('BP/item_catalog/crafting_item_catalog.json'))['minecraft:crafting_items_catalog'].categories[0]
 assert.equal(catalog.category_name,'construction')
-assert.deepEqual(catalog.groups[0].items,[kinds[0],'lds:solar',...kinds.slice(1),'lds:pole','lds:arm_x','lds:etc_bend','lds:vms_truss','lds:vms_leg','lds:vms',...its,'lds:rail_base','lds:rail_signal','lds:box','lds:large_box'])
+assert.deepEqual(catalog.groups[0].items,[kinds[0],'lds:solar',...kinds.slice(1),'lds:ped_base','lds:pole','lds:arm_x','lds:etc_bend','lds:vms_truss','lds:vms_leg','lds:vms',...its,'lds:rail_base','lds:rail_signal','lds:box','lds:large_box'])
 for(const lang of ['zh_CN','en_US']){
  const labels=fs.readFileSync('RP/texts/'+lang+'.lang','utf8').split(/\r?\n/).filter(s=>s.startsWith('tile.lds:'))
- assert.equal(labels.length,34)
+ assert.equal(labels.length,35)
  for(const id of catalog.groups[0].items)assert.equal(labels.filter(s=>s.startsWith('tile.'+id+'.name=LD Signal · XC-01 · ')).length,1)
 }
 for(const id of catalog.groups[0].items){
  const k=id.split(':')[1]
  const block=JSON.parse(fs.readFileSync('BP/blocks/'+k+'.json'))['minecraft:block']
  assert.equal(block.description.menu_category.group,catalog.groups[0].group_identifier.name)
+ if(k==='ped_base'){
+  assert.deepEqual(block.description.states,{'lds:panel':[false,true]});assert(!block.components['minecraft:tick'])
+  const geo=k=>JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry'][0]
+  const base=geo(k).bones[0].cubes[0],head=geo('ped_column').bones[0].cubes[0]
+  for(const k of ['ped_column','ped_base']){
+   const c=JSON.parse(fs.readFileSync('BP/blocks/'+k+'.json'))['minecraft:block'].components
+   for(const hit of [c['minecraft:selection_box'],...c['minecraft:collision_box']]){
+    assert.equal(hit.origin[0],-8);assert.equal(hit.size[0],16)
+   }
+   for(const g of JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry']){
+    const body=g.bones[0].cubes[0]
+    assert.equal(body.origin[0],-8);assert.equal(body.size[0],16)
+   }
+  }
+  assert.deepEqual(base.origin,head.origin)
+  assert.deepEqual(base.size,[head.size[0],16,head.size[2]])
+  assert.equal(base.size[1]+head.size[1],40)
+  assert.equal(geo('ped_column').description.texture_width,geo('ped_column').description.texture_height)
+  continue
+ }
  if(kinds.indexOf(id)>=12)continue
  if(k==='etc_bend'||k==='vms_truss'||k==='vms_leg'){
   const c=block.components,desc=block.description
@@ -198,7 +218,13 @@ for(const id of catalog.groups[0].items){
   for(const bone of model.bones)for(const c of bone.cubes)assert(c.origin[1]>=0&&c.origin[1]+c.size[1]<=24)
   if(k==='rail_signal'){
    const vis=block.components['minecraft:geometry'].bone_visibility
-   for(const i of [0,1,2])assert.deepEqual(Object.keys(vis).filter(n=>Function('q','return '+vis[n])({block_state:()=>i})),[['white'],['left'],['right']][i])
+   assert.equal(block.components['minecraft:light_emission'],8)
+   for(const n of ['white','left','right']){
+    const lens=name=>model.bones.find(b=>b.name===name).cubes[0]
+    assert.deepEqual(lens(n).origin,lens(n+'_off').origin)
+    assert.equal(lens(n).size[0],5.6)
+   }
+   for(const i of [0,1,2])assert.deepEqual(Object.keys(vis).filter(n=>Function('q','return '+vis[n])({block_state:()=>i})).sort(),['white','left','right'].map((n,j)=>j===i?n:n+'_off').sort())
   }
   continue
  }
@@ -314,19 +340,21 @@ for(const k of ['box','large_box']){
    assert(brace.origin[2]+brace.size[2]>=14&&brace.origin[2]<=pieces[0].origin[2]+pieces[0].size[2])
    assert(brace.origin[1]>7.4||brace.origin[1]+brace.size[1]<6.24)
   }
-  assert.equal(pieces.reduce((n,c)=>n+Object.keys(c.uv).length,0),75)
+  assert.equal(pieces.reduce((n,c)=>n+Object.keys(c.uv).length,0),78)
  }else assert(!block.components['lds:mount_box']&&!block.description.states?.['lds:mounted'])
  const plate=geo.bones[0].cubes.at(-1)
  assert.deepEqual(plate.uv,{south:{uv:[82,169],uv_size:[172,86]}})
  assert.deepEqual(plate.size,[2.25,1.125,.01])
- assert(plate.origin[2]>geo.bones[0].cubes[0].size[2]/2)
+ assert(!geo.bones[0].cubes[0].uv.south)
+ assert.equal(plate.origin[2]+plate.size[2],geo.bones[0].cubes[0].size[2]/2)
+ for(const c of geo.bones[0].cubes.slice(-5,-1))assert([0,1].some(i=>c.origin[i]+c.size[i]<=plate.origin[i]+1e-6||plate.origin[i]+plate.size[i]<=c.origin[i]+1e-6))
  assert.equal(geo.description.texture_width,256)
  for(const cube of geo.bones[0].cubes)for(const f of Object.values(cube.uv))assert(f.uv.every((v,i)=>v>=0&&v+f.uv_size[i]<=256))
 }
 console.log('Cabinet texture coordinates verified; solar second in the same collapsible group')
 
 // Count model quads across all states, excluding inventory badges.
-const budgets={etc_bend:16,vms_truss:50,vms_leg:42,vms:11,its_camera:26,its_flash:15,its_dome:26,its_rsu:25,its_radar:15,its_lidar:25,ped_column:37,led_pole:6,led_arm:14,led_tile:1,road_stud:1,rail_base:130,rail_signal:200,round:245,left:245,through:245,right:245,uturn:245,bike:245,bike_left:245,solar:933,tram:254,ped:171,timer:157,screen:123,box:65,large_box:95,ped_button:32,pole:6,arm_x:18}
+const budgets={etc_bend:16,vms_truss:50,vms_leg:42,vms:11,its_camera:26,its_flash:15,its_dome:26,its_rsu:25,its_radar:15,its_lidar:25,ped_base:6,ped_column:37,led_pole:6,led_arm:14,led_tile:1,road_stud:1,rail_base:130,rail_signal:200,round:245,left:245,through:245,right:245,uturn:245,bike:245,bike_left:245,solar:933,tram:254,ped:171,timer:157,screen:123,box:68,large_box:98,ped_button:32,pole:6,arm_x:18}
 let quads=0
 for(const [k,limit] of Object.entries(budgets)){
  const model=JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry'][0]
@@ -351,6 +379,18 @@ for(let i=0;i<4;i++){
  assert.equal(png[25],3)
  assert.equal(png.readUInt32BE(png.indexOf('PLTE')-4),6)
 }
+for(const [k,lit] of [['led_tile',8],['road_stud',7]]){
+ const b=JSON.parse(fs.readFileSync('BP/blocks/'+k+'.json'))['minecraft:block']
+ assert(!b.components['minecraft:tick'])
+ for(const face of ['north','west','south','east'])for(let state=0;state<4;state++){
+  const q={block_state:k=>k==='lds:s'?state:face}
+  const active=b.permutations.filter(r=>Function('q','return '+r.condition)(q))
+  const components=Object.assign({},b.components,...active.map(r=>r.components))
+  assert.equal(components['minecraft:light_emission']??0,state?lit:0)
+  assert.equal(components['minecraft:material_instances']['*'].texture,'ld_strip'+state)
+ }
+}
+console.log('32 ground light orientation/state checks passed')
 console.log('4 shared 16x16 indexed textures, 1 bit per pixel, 2 palette entries each')
 
 {

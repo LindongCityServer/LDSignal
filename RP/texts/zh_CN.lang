@@ -22,6 +22,7 @@ tile.lds:led_arm.name=LD Signal · XC-01 · LED 信号灯横臂
 tile.lds:led_tile.name=LD Signal · XC-01 · 发光地砖
 tile.lds:road_stud.name=LD Signal · XC-01 · 发光道钉
 tile.lds:ped_column.name=LD Signal · XC-01 · 立柱式行人信号灯
+tile.lds:ped_base.name=LD Signal · XC-01 · 立柱式行人灯加高底座
 tile.lds:vms.name=LD Signal · XC-01 · 拼接式电子情报板
 tile.lds:its_camera.name=LD Signal · XC-01 · 电子警察抓拍机
 tile.lds:its_flash.name=LD Signal · XC-01 · LED 补光灯

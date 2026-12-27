@@ -11,8 +11,15 @@ beforeEvents:{playerInteractWithBlock:event('click')},getAbsoluteTime:()=>t,getA
 getDynamicPropertyIds:()=>[...records.keys()],getDimension:()=>d,getDynamicProperty:k=>records.get(k),setDynamicProperty:(k,v)=>v===undefined?records.delete(k):records.set(k,v)}
 const system={beforeEvents:{startup:event("startup")},currentTick:0,clearRun:n=>delete timers[n],run:f=>f(),runInterval:(f,n)=>{timers[n]=f;return n}}
 const formLabels=[]
-class CustomForm {constructor(){formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options){fields.push(v)} textField(k,v){fields.push(v)} toggle(k,v){fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
-class ObservableString {constructor(v){this.v=v}getData(){return this.v}}
+class CustomForm {constructor(){formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options,o){v.visible=o?.visible;fields.push(v)} textField(k,v,o){v.visible=o?.visible;fields.push(v)} toggle(k,v,o){v.visible=o?.visible;fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
+class ObservableString {
+ constructor(v){this.value=v}
+ get v(){return this.value}
+ set v(v){this.setData(v)}
+ getData(){return this.v}
+ setData(v){if(v===this.value)return;this.value=v;for(const fn of this.listeners??[])fn(v)}
+ subscribe(fn){(this.listeners??=[]).push(fn);return fn}
+}
 const shapes=new Set()
 class DebugText{
  textBackfaceVisible=true
@@ -26,7 +33,7 @@ class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
  const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
- const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
+ const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {fullPlan,joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }
 function perm(states){return {getState:k=>states[k],withState:(k,v)=>perm({...states,[k]:v})}}
@@ -252,6 +259,11 @@ rtx.graphicsMode='RayTraced';api.updateViewers([rtx])
 assert.equal(shapes.size,0)
 rtx.location={...watcher.location}
 api.updateViewers([rtx]);assert.equal(shapes.size,2)
+// A 0.4 slope is below the old 0.56 limit but exposes the upper visor edge.
+const elevated={dimension:d,graphicsMode:'RayTraced',location:{x:unit.x+.5,y:unit.y+4.5,z:unit.z-9}}
+api.updateViewers([elevated]);assert.equal(shapes.size,0)
+elevated.graphicsMode='Fancy';api.updateViewers([elevated]);assert.equal(shapes.size,2)
+api.updateViewers([rtx])
 let probes=0
 d.getBlockFromRay=()=>{probes++;return {block:{x:unit.x,y:unit.y,z:unit.z-1,typeId:'lds:round'}}}
 const panel={face:0,depth:.557,range:Infinity,parts:[{},{}]}
@@ -274,7 +286,7 @@ const centred=cardinal.map(v=>({...v,location:{...v.location,x:v===watcher||v===
 blocks.set(-1160,{typeId:'lds:solar'})
 api.updateViewers(centred)
 assert.equal(shapes.size,12)
-for(const shape of shapes)assert.deepEqual(shape.visibleTo,[centred[[180,90,0,-90].indexOf(shape.rotation.y)]])
+for(const shape of shapes)assert.deepEqual(shape.visibleTo,[centred[[0,90,180,-90].indexOf(shape.rotation.y)]])
 console.log('Front-only audience, opposing players and four independent solar faces OK')
 for(const yaw of [0,90,180,-90]){
  const stack=[...shapes].filter(v=>v.rotation.y===yaw)
@@ -282,6 +294,37 @@ for(const yaw of [0,90,180,-90]){
  assert(stack.every(v=>Math.abs(projected(v)-33)<1))
 }
 api.updateViewers([]);assert.equal(shapes.size,0)
+for(const [face,name] of ['north','west','south','east'].entries()){
+ const [x,z]=[[0,-1],[-1,0],[0,1],[1,0]][face]
+ const e={x:-1580,y:72,z:-240,face,kind:9}
+ const front={dimension:d,location:{x:e.x+.5+x*7,y:72,z:e.z+.5+z*7}}
+ const back={dimension:d,location:{x:e.x+.5-x*7,y:72,z:e.z+.5-z*7}}
+ api.updateViewers([front,back])
+ const b={permutation:perm({'minecraft:cardinal_direction':name})}
+ api.drawText(d,b,e,3)
+ assert.equal(shapes.size,2)
+ const verify=(depth)=>{
+  for(const t of shapes){
+   assert.deepEqual(t.visibleTo,[front])
+   assert(t.depthTest)
+   assert.equal(t.textBackfaceVisible,false)
+   assert.equal(t.backfaceVisible,false)
+   const yaw=t.rotation.y*Math.PI/180
+   assert(Math.abs(-Math.sin(yaw)-x)<1e-8&&Math.abs(-Math.cos(yaw)-z)<1e-8)
+   assert(Math.abs((t.p.x-e.x-.5)*x+(t.p.z-e.z-.5)*z+depth)<1e-7)
+  }
+ }
+ verify(.522)
+ api.clearText(e)
+ e.kind=0
+ api.illuminate(d,e,44);assert.equal(shapes.size,2);verify(.54)
+ api.illuminate(d,e,0)
+ e.kind=6
+ api.illuminate(d,e,44);assert.equal(shapes.size,1);verify(.54)
+ api.illuminate(d,e,0)
+}
+api.updateViewers([])
+console.log('Four sign, lamp and timer faces at negative chunk boundary passed')
 console.log('CityTest pixel calibration, 4 x 3 solar overlays and cleanup OK')
 // A solar unit is a cabinet only for its own controls, never a binding target.
 near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
@@ -571,17 +614,58 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  assert.equal(box().list.find(e=>e.kind===16).group,3)
  await click(1);fields.at(-1).v=2;action('保存')
  assert.equal(number(1),0)
- await click(2);fields[1].v='停止通行注意安全';fields[2].v='行人可以通行注意安全';fields[3].v=true;fields[4].v=2;action('保存')
+ await click(2);fields[1].v=true;action('保存')
+ assert.equal(number(2),0);assert.equal(vertical(),'行人可以通行')
+ for(const offset of [0,159])for(const n of [10,9,1])assert.equal(lib.columnValue(offset+n,0,true,true)%160,n>9?0:n)
+ await click(2);assert.equal(fields[1].v,true);fields[1].v=false;fields[2].v='停止通行注意安全';fields[3].v='行人可以通行注意安全';fields[4].v=true;fields[5].v=2;action('保存')
  const front={x:2,y:0,z:5}
  player.location=front;api.updateViewers([player])
+ const head=blocks.get(2)
+ const columnLED=()=>box().list.find(e=>e.kind===16).led
+ assert(columnLED().lamp&&columnLED().number)
+ const getColumn=d.getBlock
+ const extension={typeId:'lds:ped_base',dimension:d,location:{x:2,y:-1,z:0},permutation:perm({'minecraft:cardinal_direction':'west','lds:panel':false}),setPermutation(a){this.permutation=a}}
+ d.getBlock=p=>p.x===2&&p.y===-1?extension:getColumn(p)
+ events.place({player,block:extension})
+ assert.equal(head.permutation.getState('lds:tall'),true)
+ assert.equal(extension.permutation.getState('lds:panel'),true)
+ assert.equal(extension.permutation.getState('minecraft:cardinal_direction'),'south')
+ assert.equal(box().list.length,3)
+ assert(screenShapes().every(t=>t.scale===.68))
+ assert(screenShapes().some(t=>t.p.y<0))
+ assert(columnLED().lamp.code===0xead9||columnLED().lamp.code===0xeada)
+ assert.equal(columnLED().number.code,0xeb00+35)
+ assert(columnLED().lamp.text.p.z>.5+2.22/16)
+ api=boot()
+ assert(columnLED().lamp&&columnLED().number)
+ assert.equal(vertical(),'行人可以通行')
+ const bottom={...extension,location:{x:2,y:-2,z:0}}
+ const stackGet=p=>p.x===2&&p.y===-2?bottom:p.x===2&&p.y===-1?extension:getColumn(p)
+ d.getBlock=stackGet
+ events.place({player,block:bottom})
+ assert(bottom.permutation.getState('lds:panel'))
+ const checkStack=()=>{
+  const ys=screenShapes().map(t=>t.p.y-.096*t.scale)
+  assert.equal(ys.length,6)
+  assert(Math.min(...ys)<-1.7&&Math.max(...ys)<5/16)
+  assert(Math.abs((Math.min(...ys)+Math.max(...ys))/2-(5/16-2)/2)<1e-6)
+ }
+ checkStack();api=boot();checkStack()
+ d.getBlock=p=>p.x===2&&p.y===-2?bottom:getColumn(p)
+ events.break({block:{...extension,typeId:'minecraft:air'},brokenBlockPermutation:{type:{id:'lds:ped_base'}}})
+ assert.equal(bottom.permutation.getState('lds:panel'),false)
+ d.getBlock=getColumn
+ assert.equal(head.permutation.getState('lds:tall'),false)
+ console.log('Full-height panel, live extension, reload and gap cleanup passed')
+ console.log('Pedestrian column: lit icon and digits, two-block caption, reload and base removal passed')
  const shapesBefore=screenShapes()
  assert.equal(shapesBefore.length,6)
  for(const text of shapesBefore){
   const center=(text.p.y-.096*text.scale)*16
-  assert(center-1>=1.8&&center+1<=16.4)
+  assert(center-1>=.2&&center+1<=15.8)
   assert(text.p.z>.5+1.5/16&&text.depthTest)
  }
- assert(Math.abs(shapesBefore.reduce((a,v)=>a+v.p.y-.096*v.scale,0)/6-9.1/16)<1e-8)
+ assert(Math.abs(shapesBefore.reduce((a,v)=>a+v.p.y-.096*v.scale,0)/6-8/16)<1e-8)
  assert.equal(api.playing.size,1)
  system.currentTick=15;timers[1]()
  assert.equal(vertical(),'人可以通行注')
@@ -589,15 +673,15 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  advance(35);assert.equal(number(1),0);assert.equal(number(2),0);assert.equal(signal(2),1)
  assert.equal(vertical(),'停止通行注意')
  advance(38);assert(number(1)>0);assert.equal(number(1),number(2))
- await click(2);fields[3].v=false;fields[0].v=false;action('保存')
+ await click(2);fields[4].v=false;fields[0].v=false;action('保存')
  assert.equal(number(2),0);assert.equal(api.playing.size,0)
  assert.equal(vertical(),'停止通行注意')
  near=false;events.leave({playerId:'p'});near=true;player.location=front;api=boot();advance(40)
  assert.deepEqual(box().list.map(e=>e.kind).sort((a,b)=>a-b),[6,13,16])
  await click(1);assert.equal(fields.at(-1).v,2);fields.at(-1).v=3;action('保存')
  assert.equal(number(1),0)
- await click(2);assert.equal(fields[1].v,'停止通行注意安全');assert.equal(fields[3].v,false)
- fields[0].v=true;fields[1].v='';action('保存')
+ await click(2);assert.equal(fields[2].v,'停止通行注意安全');assert.equal(fields[4].v,false)
+ fields[0].v=true;fields[2].v='';action('保存')
  assert.equal(screenShapes().length,0)
  advance(114);assert.equal(number(1),35);assert.equal(number(2),35)
  place(4,'lds:ped_button');assert.equal(signal(2),1)
@@ -788,7 +872,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  assert.equal(records.size,1);assert.equal(shapes.size,2)
  assert([...records.keys()][0].endsWith('11,2,2'))
  await edit(end);assert.equal(fields[1].v,msg)
- fields[2].v='';fields[5].v=1;fields[6].v=2;action('保存整屏')
+ fields[2].v='';fields[15].v=1;fields[16].v=2;action('保存整屏')
  api.updateViewers([player])
  timers[1]();all(1)
  const one=[...shapes][0]
@@ -809,25 +893,26 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
   day=16000;timers[60]();timers[1]();all(i+7)
   day=2000;timers[60]();timers[1]();all(i+1)
  }
- await edit(end);fields[9].v=false;action('保存整屏')
+ await edit(end);fields[24].v=false;action('保存整屏')
  all(0);assert.equal(shapes.size,0);assert.equal(records.size,1)
  near=false;events.leave({playerId:'p'});near=true;api=boot()
  all(0);assert.equal(shapes.size,0);assert(!timers[1])
- await edit(end);assert.equal(fields[1].v,msg);assert.equal(fields[5].v,1);assert.equal(fields[9].v,false)
- fields[9].v=true;fields[5].v=6;action('保存整屏');timers[1]();all(6)
+ await edit(end);assert.equal(fields[1].v,msg);assert.equal(fields[15].v,1);assert.equal(fields[24].v,false)
+ fields[24].v=true;fields[15].v=6;action('保存整屏');timers[1]();all(6)
  system.currentTick+=5;timers[1]();all(0)
  day=17000;timers[60]();timers[1]();all(0)
  system.currentTick+=5;timers[1]();all(12)
- day=4000;await edit(end);fields[5].v=1;action('保存整屏');timers[1]();all(6)
+ day=4000;await edit(end);fields[15].v=1;action('保存整屏');timers[1]();all(6)
  remove(mid);assert.equal(records.size,1);assert(!shapes.has(one))
  timers[1]();for(const b of blocks.values())assert.equal(glow(b),b.location.y===4?6:0)
  add(0,3);assert([...records.keys()][0].endsWith('11,2,2'))
  near=false;events.leave({playerId:'p'});assert.equal(shapes.size,0)
  near=true;api=boot();assert.equal(shapes.size,1)
- for(const [mode,symbol] of [[1,'§a↓'],[2,'§c×'],[4,'§a↙'],[5,'§a↘']]){
+ for(const [mode,symbol] of [[1,'\ueadc'],[2,'§c×'],[4,'\ueadd'],[5,'\ueade']]){
   await edit(end);fields[0].v=mode;action('保存整屏');assert.deepEqual(lines(),[symbol]);timers[1]();all(mode===2?1:3)
+  if(mode!==2)assert(Math.abs([...shapes][0].scale*246/(2.1*135)*28/32/2-.805)<.0001)
  }
- await edit(end);fields[0].v=3;fields[3].v='120';action('保存整屏')
+ await edit(end);fields[0].v=3;assert(fields[3].visible.v&&!fields[1].visible.v&&!fields[15].visible.v);fields[3].v='120';action('保存整屏')
  assert.deepEqual(lines(),['§e120']);timers[1]();all(1)
  player.location={x:500,y:4,z:8};timers[60]();assert.equal(shapes.size,0);assert(!timers[1])
  player.location={x:0,y:4,z:8};timers[60]();assert.equal(shapes.size,1)
@@ -843,9 +928,33 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  }
  assert.equal(glow(edge),1)
  await edit(edge);action('清空整屏');all(0)
+ const banner=add(60,3)
+ for(let x=61;x<68;x++)add(x,3)
+ await edit(banner);fields[1].v='这么近那么美';fields[2].v='周末到江北';fields[6].v=true;fields[7].v='下一屏';fields[5].v=true;action('保存整屏')
+ api.updateViewers([player])
+ const big=[...shapes][0]
+ assert.equal(big.scale,3.05);assert(Math.abs(big.p.y-.096*big.scale-3.5)<1e-6)
+ for(const expected of ['这么近那么美','周末到江北','下一屏']){
+  assert.deepEqual(lines(),['§c'+expected]);assert(shapes.has(big))
+  system.currentTick+=60;timers[1]()
+ }
+ await edit(banner);assert.equal(fields[5].v,true)
+ assert(fields[7].visible.v)
+ fields[0].v=1;assert(!fields[7].visible.v&&!fields[3].visible.v&&!fields[1].visible.v)
+ fields[0].v=0;assert(fields[7].visible.v&&fields[1].v==='这么近那么美')
+ fields[5].v=false;action('保存整屏')
+ assert.deepEqual(lines(),['§c这么近那么美','§c周末到江北'])
+ await edit(banner);action('清空整屏')
+ for(let mode=0;mode<=6;mode++){
+  const plan=api.fullPlan([['甲乙丙丁戊','己庚辛壬癸'],['','末']],mode,1,0,true,3)
+  const frames=Array.from({length:plan.count},(_,i)=>lib.captionFrame(plan,i))
+  assert(frames.every(r=>r.length===1))
+  for(const ch of '甲乙丙丁戊己庚辛壬癸末')assert(frames.flat().join('').includes(ch))
+ }
+ console.log('Full-height 8x1 sign, row restoration and 7 playback modes passed')
  const solo=add(40,3),nextTile=add(41,3)
- await edit(solo);fields[1].v='甲';fields[11].v=true
- for(let i=0;i<4;i++)fields[12+i*2].v='乙丙丁戊'[i]
+ await edit(solo);fields[1].v='甲';fields[6].v=true
+ for(let i=0;i<4;i++)fields[7+i*2].v='乙丙丁戊'[i]
  action('只设置点击的这一格')
  api.updateViewers([player])
  assert.deepEqual(lines(),['§c甲'])
@@ -854,7 +963,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  }
  await edit(nextTile);fields[1].v='单';action('保存整屏')
  assert.equal(records.size,2)
- await edit(solo);assert.equal(fields[12].v,'乙');action('清空整屏')
+ await edit(solo);assert.equal(fields[7].v,'乙');action('清空整屏')
  await edit(nextTile);action('清空整屏')
  const leftTile=add(50,3),rightTile=add(51,3)
  await edit(leftTile);fields[1].v='原';action('保存整屏')
@@ -986,19 +1095,19 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  const road={typeId:'lds:vms',dimension:d,location:{x:3,y:0,z:0},permutation:perm({'minecraft:cardinal_direction':'south','lds:glow':0}),setPermutation(a){this.permutation=a}}
  blocks.set(3,road)
  d.getBlock=p=>p.y===0&&p.z===0?blocks.get(p.x):undefined
- await click(3);fields[1].v='临东大道欢迎您';fields[5].v=1;action('保存整屏')
+ await click(3);fields[1].v='临东大道欢迎您';fields[15].v=1;action('保存整屏')
  await tools(0);action('情报板联动');action('保存并点选');await click(3);action('确认联动')
  const readSign=()=>screenShapes().map(t=>t.line).join('')
  assert(readSign().startsWith('§c临东'))
  const switchMode=async n=>{await click(0);fields[0].v=n;action('保存并运行')}
- await click(3);fields[20].v=true;fields[22].v='停';fields[23].v='缓';fields[24].v='行';fields[5].v=0;action('保存整屏')
+ await click(3);fields[19].v=true;fields[21].v='停';fields[22].v='缓';fields[23].v='行';fields[15].v=0;action('保存整屏')
  assert(['§c停','§e缓','§a行'].includes(readSign()),readSign())
  const aspects=new Set()
  for(let i=0;i<130;i++){advance(i);aspects.add(readSign())}
  assert.deepEqual(aspects,new Set(['§c停','§e缓','§a行']))
  await switchMode(1);assert.equal(readSign(),'§e路口黄闪 减速慢行')
  await switchMode(0);assert(aspects.has(readSign()))
- await click(3);fields[20].v=false;fields[5].v=1;action('保存整屏')
+ await click(3);fields[19].v=false;fields[15].v=1;action('保存整屏')
  await switchMode(1);assert.equal(readSign(),'§e路口黄闪 减速慢行')
  await switchMode(2);assert.equal(readSign(),'§c交通管制 禁止通行')
  await switchMode(3);assert.equal(readSign(),'');assert.equal(road.permutation.getState('lds:glow'),0)

@@ -158,12 +158,12 @@ export function timerValue(code,show,single,filter=0){
  return filter===color||filter===1&&color!==4?value:0
 }
 // Encode a pedestrian aspect and its numerical window in one cached value.
-export function columnValue(code,t,show){
+export function columnValue(code,t,show,single=false){
  if(!code||code===320)return 0
  const green=code>=160&&code<=318||code>=321&&code<=324
  const aspect=!green?1:code>=322?4:2+t%2
  const seconds=!show?0:code<=159?code:code<=318?code-159:code>=322&&code<=324?code-321:0
- return aspect*160+seconds
+ return aspect*160+(single&&seconds>9?0:seconds)
 }
 
 // A cyclic tape keeps the whole VMS viewport centred as the tail wraps.
