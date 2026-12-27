@@ -6,6 +6,7 @@ export const channels='ABCDEFGH'
 export const kinds=['round','left','through','right','uturn','ped','timer','bike','bike_left','screen','ped_button','tram','led_pole','led_arm','led_tile','road_stud','ped_column'].map(k=>'lds:'+k)
 export const titles=['圆盘','左转','直行','右转','掉头','行人','读秒','非机动车','左转非机动车','联动提示屏','行人控制钮','有轨电车专用信号灯','LED 信号灯竖杆','LED 信号灯横臂','发光地砖','发光道钉','立柱式行人信号灯']
 export function compile(text){
+ if(text.startsWith('S1:'))return simplePlan(JSON.parse(text.slice(3)))
  const rows=text.toUpperCase().split(/[/;；]/).map(token=>{
    const m=/^\s*(\d{1,3})\s+([GR-]{8})\s*$/.exec(token)
    if(!m||+m[1]<4||+m[1]>159)throw Error('每段填 4–159 秒和 8 个灯态，例如 35 GR-GRR-R')
@@ -32,6 +33,7 @@ export function compile(text){
 // 320 amber, 321 green blank, 322..324 green blink gap with digits.
 export function frame(plan,t,mode,offset,out){
  if(mode!==0){out.fill(mode===1?(t%2?0:320):mode===2?319:0);return}
+ if(plan.simple)return simpleFrame(plan,t,offset,out)
  let second=(Math.floor(t/2)+offset)%plan.total
  for(const row of plan.rows){
    if(second>=row.green+5){second-=row.green+5;continue}
@@ -192,7 +194,12 @@ export function boardPlan(message,options,cols){
 export const junctions=['十字路口','丁字 · 北侧无路','丁字 · 东侧无路','丁字 · 南侧无路','丁字 · 西侧无路','自定义']
 export const teeTiming='35 RRRRGRGG / 12 RRRRRGRR / 18 RGGRRRRR / 12 RRRGRRRR'
 export function rotateTiming(pattern,shape,turns){
- const rows=compile(pattern).rows
+ const plan=compile(pattern),rows=plan.rows
+ if(plan.simple){
+  const v=plan.simple.slice()
+  if(turns%2){v[1]=1-v[1];v.splice(2,8,...v.slice(6,10),...v.slice(2,6))}
+  return {pattern:'S1:'+JSON.stringify(v),shape:shape>=1&&shape<=4?1+(shape-1+turns)%4:shape}
+ }
  const text=rows.map(({green,bits})=>green+' '+(turns%2?bits.slice(4)+bits.slice(0,4):bits)).join(' / ')
  return {pattern:text,shape:shape>=1&&shape<=4?1+(shape-1+turns)%4:shape}
 }
@@ -200,7 +207,7 @@ function firstGreen(plan,g){
  let start=0
  for(const row of plan.rows){
   if(row.bits[g]==='G')return start
-  start+=row.green+5
+  start+=row.span??(row.green+5)
  }
  throw Error('所选方向没有直行绿灯，请检查配时。')
 }
@@ -208,6 +215,7 @@ export function waveOffset(source,local,g,meters,speed){
  if(!Number.isFinite(speed)||speed<1||speed>160||!Number.isFinite(meters)||meters<0||meters>1000000)
   throw Error('速度请填 1–160 km/h，累计距离请填 0–1000000 米。')
  const ref=compile(source.pattern),plan=compile(local)
+ if(ref.smart||plan.smart)throw Error('感应过街没有固定周期，请先关闭按键申请。')
  if(ref.total!==plan.total)throw Error('周期不同，请先统一周期。')
  const travel=Math.round(meters*3.6/speed)
  const mod=n=>((n%plan.total)+plan.total)%plan.total
@@ -225,7 +233,7 @@ export function timingReport(plan,shape,heads){
   const id=e.pole+' 号杆 '+titles[e.kind]+' '+channels[e.group]
   if(e.gone){notes.push(id+' 已缺失');continue}
   const g=e.group,axis=g>>2
-  if(e.kind===10){if(e.show)calls.add(g);continue}
+  if(e.kind===10){if(e.show&&(!plan.simple||plan.smart&&plan.walk===g))calls.add(g);continue}
   if(![0,1,2,3,4,5,7,8,11,16].includes(e.kind))continue
   bound.add(g)
   if(e.face>=0){
@@ -256,7 +264,7 @@ export function timingReport(plan,shape,heads){
   }
   if(!open.length)notes.push(stage+' 没有绿灯')
   lines.push((i+1)+' · '+t+'–'+(t+row.green)+' 秒  '+(open.join('、')||'无放行')+(off.length?'  熄灭 '+off.join(''):''))
-  t+=row.green+5
+  t+=row.span??(row.green+5)
  }
  if(shape!==5){
   const gaps=['北','西','南','东'].filter((_,i)=>i!==missing&&!faces.has(i))
@@ -268,4 +276,81 @@ export function timingReport(plan,shape,heads){
  for(const g of calls)if(!heads.some(e=>!e.gone&&!e.unloaded&&[5,16].includes(e.kind)&&e.group===g))notes.push(names[g]+'按钮缺少对应行人灯')
  if(unread)notes.push(unread+' 台未加载，结果可能不完整')
  return {lines,risks,notes:[...new Set(notes)]}
+}
+
+// S1 is opt-in. Durations are seconds, state deadlines use the existing half-second clock.
+// [layout, vehicle axis, 8 green durations (0=off), amber, clearance, blink,
+// minimum drive, preparation, cooldown, flags: demand/early/marker/sound/ETA/periodic fallback]
+export function simplePlan(v){
+ if(!Array.isArray(v)||v.length!==17||!v.every(Number.isInteger))throw Error('请填写整数秒数。')
+ const [kind,axis]=v,[yellow,red,blink,min,prep,cool,flags]=v.slice(10)
+ const times=v.slice(2,10),car=axis*4,walk=7-car,smart=!!(flags&1)
+ if(kind<0||kind>5||axis<0||axis>1||flags<0||flags>63)throw Error('请重新选择路口类型。')
+ if(yellow<1||yellow>3||red<1||red>10||blink<0||blink>3)throw Error('黄灯填 1–3 秒，全红填 1–10 秒，绿闪填 0–3 秒。')
+ if(times.some(n=>n!==0&&(n<4||n>159))||!times.some(Boolean))throw Error('请至少启用一组灯，绿灯填 4–159 秒。')
+ if(kind===0&&(!times[car]||!times[walk]||times.filter(Boolean).length!==2))throw Error('人行横道需要一组机动车灯和一组横穿道路的行人灯。')
+ if(smart&&(kind!==0||min<4||min>times[car]||prep<1||prep>60||cool<0||cool>159))throw Error('最短绿灯须在 4 秒与机动车绿灯之间，准备时间填 1–60 秒，再次申请间隔填 0–159 秒。')
+ const rows=[]
+ // Separate movements: never grant turns together with a crossing.
+ for(const g of kind===0?[car,walk]:[0,1,2,3,4,5,6,7]){
+  if(!times[g])continue
+  const amber=g%4===3?0:yellow
+  rows.push({g,green:times[g],amber,span:times[g]+amber+red,bits:'R'.repeat(g)+'G'+'R'.repeat(7-g)})
+ }
+ const total=rows.reduce((a,b)=>a+b.span,0)
+ for(let i=0;i<rows.length;i++){
+  const row=rows[i]
+  row.until=times.map((n,g)=>{
+   if(!n||g===row.g)return 0
+   let wait=row.span
+   for(let j=1;rows[(i+j)%rows.length].g!==g;j++)wait+=rows[(i+j)%rows.length].span
+   return wait
+  })
+ }
+ return {rows,total,simple:v,smart,fallback:smart&&!!(flags&32),car,walk,flags,min,prep,cool,red,yellow,blink}
+}
+function lamp(left,t,blink){
+ return left<=blink&&t%2?321+left:left+159
+}
+function redCode(n){return n>0&&n<=159?n:319}
+export function simpleFrame(plan,t,offset,out){
+ let sec=(Math.floor(t/2)+offset)%plan.total
+ for(const row of plan.rows){
+  if(sec>=row.span){sec-=row.span;continue}
+  const left=row.green-sec
+  for(let g=0;g<8;g++)out[g]=redCode(row.until[g]-sec)
+  out[row.g]=left>0?lamp(left,t,plan.blink):left>-row.amber?324+row.amber+left:redCode(plan.total-sec)
+  return left<=plan.blink||left<=1||sec===row.green+row.amber-1||sec===row.span-1
+ }
+}
+export function driveDelay(plan,elapsed){
+ return Math.max(plan.prep,((plan.flags&2)?plan.min:plan.rows[0].green)-elapsed)
+}
+export function demandFrame(plan,a,t,out){
+ // Stage 0 drive, 1 amber, 2 clearance, 3 walk, 4 clearance.
+ const now=Math.floor(t/2)
+ while(now>=a.end){
+  a.start=a.end
+  a.step=(a.step+1)%5
+  if(a.step===0){
+   a.ready=a.start+(a.initial?0:plan.cool);a.initial=false
+   a.requested=a.queued!==undefined
+   a.end=a.queued??(plan.fallback?a.start+plan.rows[0].green:Infinity)
+   a.queued=undefined
+  }else a.end=a.start+(a.step===1?plan.yellow:a.step===3?plan.rows[1].green:plan.red)
+ }
+ const left=a.end-now
+ out.fill(319)
+ if(a.step===0){
+  out[plan.car]=left===Infinity?321:lamp(left,t,plan.blink)
+  if(left!==Infinity)out[plan.walk]=redCode(left+plan.yellow+plan.red)
+ }else if(a.step===1){
+  out[plan.car]=324+left
+  out[plan.walk]=redCode(left+plan.red)
+ }else if(a.step===2)out[plan.walk]=redCode(left)
+ else if(a.step===3){
+  out[plan.walk]=lamp(left,t,plan.blink)
+  out[plan.car]=redCode(left+plan.red)
+ }else out[plan.car]=redCode(left)
+ return left<=Math.max(1,plan.blink)
 }

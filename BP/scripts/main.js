@@ -1,7 +1,7 @@
 import {DebugText,debugDrawer} from '@minecraft/debug-utilities'
 import {world,system} from '@minecraft/server'
 import {CustomForm,ObservableString,ObservableBoolean,ObservableNumber} from '@minecraft/server-ui'
-import {solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
+import {driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
 
 // One item, two axes. Set orientation before placement, with no later updates.
 system.beforeEvents.startup.subscribe(({blockComponentRegistry})=>{
@@ -57,6 +57,11 @@ const lane=c=>lanes[Math.abs(c.p.x*7+c.p.y+c.p.z*3)%10]
 const boundary=new Set()
 function watchBoundary(c,t){
  if(!live.has(c))return
+ if(c.plan?.simple){
+  if(c.mode===1||c.mode===0&&(c.urgent||c.flash))boundary.add(c)
+  else boundary.delete(c)
+  return
+ }
  let urgent=c.mode===1
  if(c.mode===0){
   let second=(Math.floor(t/2)+c.offset)%c.plan.total
@@ -94,6 +99,7 @@ function ensureTimer(){
   },1)
 }
 function sleep(c){
+ if(c.demand)clearWalk(c)
   scannedView=-1
  boundary.delete(c)
  for(const [e,j] of extras)if(j.c===c)cancelDigit(e)
@@ -953,7 +959,109 @@ function solarFace(host,p,i){
  }
 }
 // Only junctions with buttons allocate transient request state. Never advance a vehicle phase.
+
+// Transient state belongs to one active box. No button owns a timer.
+function clearWalk(c){
+ if(c.markers){
+  for(const mark of c.markers.values())try{mark.remove()}catch{try{debugDrawer.removeShape(mark)}catch{}}
+  c.markers=undefined
+ }
+ c.demand=undefined
+}
+function crossingHeads(c,plan,check=false){
+ let car=false,ped=false,button=false
+ for(const e of c.list){
+  if(e.group!==plan.car&&e.group!==plan.walk)continue
+  if(check){
+   try{if(c.d.getBlock(e)?.typeId!==kinds[e.kind])continue}catch{continue}
+  }
+  if(e.group===plan.car&&[0,2,11].includes(e.kind))car=true
+  if(e.group===plan.walk){
+   if(e.kind===5||e.kind===16)ped=true
+   if(e.kind===10&&e.show)button=true
+  }
+ }
+ return !car?'请连接'+labels[plan.car]+'灯。':!ped?'请连接'+labels[plan.walk]+'灯。':!button?'请启用'+labels[plan.walk]+'控制钮。':''
+}
+function walkFeedback(c,t){
+ const a=c.demand,plan=c.plan
+ if(!a||!(plan.flags&4))return
+ const active=a.step===3,waiting=a.initial?a.queued!==undefined:a.step<3&&a.requested
+ if(!active&&!waiting){
+  if(c.markers){const keep=c.demand;clearWalk(c);c.demand=keep}
+  return
+ }
+ const left=(a.queued??a.end)-Math.floor(t/2)+(a.step===0||a.initial?plan.yellow+plan.red:a.step===1?plan.red:0)
+ const text=(active?'§a● 绿灯':left<=3&&t%2?'§6○ 请等待':'§e● 已申请')+((plan.flags&16)?' '+left+' 秒':'')
+ const markers=c.markers??=new Map()
+ for(const e of c.list){
+  if(e.kind!==10||!e.show||e.group!==plan.walk)continue
+  const audience=[]
+  for(const {player} of viewerCandidates(c.d,e)){
+   if(player.isValid&&player.dimension.id===c.d.id&&dist(player.location,e)<=144)audience.push(player)
+  }
+  let mark=markers.get(e)
+  if(!audience.length||c.d.getBlock(e)?.typeId!==kinds[10]){
+   if(mark){mark.remove();markers.delete(e)}
+   continue
+  }
+  if(!mark){
+   mark=new DebugText({dimension:c.d,x:e.x+.5,y:e.y+1.16,z:e.z+.5},text)
+   mark.defaultVisibleToAll=false
+   mark.visibleTo=audience
+   mark.scale=.48
+   debugDrawer.addShape(mark,c.d)
+   markers.set(e,mark)
+  }else{mark.visibleTo=audience;mark.setText(text)}
+ }
+}
+function askCrossing(c,e,p){
+ const plan=c.plan,t=half(),now=Math.floor(t/2)
+ if(!plan.smart)return p.sendMessage('这里按固定时间放行，无需申请。')
+ if(e.group!==plan.walk)return p.sendMessage('此按钮未连接到'+labels[plan.walk]+'。')
+ const issue=crossingHeads(c,plan,true)
+ if(issue)return p.sendMessage(issue)
+ if(c.dirty||c.t!==t)render(c,t)
+ const a=c.demand
+ if(!a||c.retry)return p.sendMessage('灯具尚未就绪，请稍后重试。')
+ if(a.step===3)return p.sendMessage('正在放行，请看行人灯。')
+ if(a.initial){
+  const repeat=a.queued!==undefined
+  a.queued??=a.end+Math.min(plan.fallback?plan.rows[0].green:Infinity,driveDelay(plan,0))
+  if(!repeat&&(plan.flags&8))try{p.playSound('random.click',{volume:.6})}catch{}
+  return p.sendMessage((repeat?'已受理，无需重复按下。':'已申请过街。')+((plan.flags&16)?'预计等待 '+(a.queued-now+plan.yellow+plan.red)+' 秒。':'请等行人绿灯。'))
+ }
+ if(a.step===4||now<a.ready)return p.sendMessage('请在 '+((a.step===4?a.end+plan.cool:a.ready)-now)+' 秒后再申请。')
+ const repeat=a.requested||a.step>0
+ if(!repeat){
+  // Round a fractional start upwards so a late click cannot shorten preparation.
+  const start=Math.ceil(system.currentTick/20)
+  a.end=Math.min(a.end,start+driveDelay(plan,start-a.start))
+  a.requested=true
+  c.dirty=true;render(c,t)
+  if(plan.flags&8)try{p.playSound('random.click',{volume:.6})}catch{}
+ }
+ const wait=a.end-now+(a.step===0?plan.yellow+plan.red:a.step===1?plan.red:0)
+ p.sendMessage((repeat?'已受理，无需重复按下。':'已申请'+labels[plan.walk]+'过街。')+((plan.flags&16)?'预计等待 '+wait+' 秒。':'请等行人绿灯。'))
+}
+
+
 function crossing(c){
+ if(c.demand&&(!c.plan.smart||c.mode!==0||c.demand.plan!==c.plan))clearWalk(c)
+ if(c.plan.simple){
+  c.call=null
+  if(c.plan.smart&&c.mode===0){
+   const fault=crossingHeads(c,c.plan)
+   if(fault){clearWalk(c);return}
+   if(!c.demand){
+    const start=Math.ceil(system.currentTick/20)
+    c.demand={step:4,start,end:start+c.plan.red,ready:0,plan:c.plan,initial:true}
+   }else if(c.markers){
+    const keep=c.demand;clearWalk(c);c.demand=keep
+   }
+  }
+  return
+ }
  let mask=0
  if(c.mode===0)for(const e of c.list)if(e.kind===10&&e.show)mask|=1<<e.group
  if(!mask){if(c.call)c.call=null;return}
@@ -964,6 +1072,7 @@ function requestWalk(c,pos,p){
  const e=deviceAt(c,pos)
  if(!e||e.kind!==10)return p.sendMessage('按钮尚未连接控制箱。')
  if(!e.show||c.mode!==0)return p.sendMessage('按键过街已停用，请看行人灯。')
+ if(c.plan.simple)return askCrossing(c,e,p)
  if(!c.list.some(l=>(l.kind===5||l.kind===16)&&l.group===e.group)||!c.plan.rows.some(r=>r.bits[e.group]==='G'))
   return p.sendMessage('该方向缺少行人灯或绿灯配时。')
  const bit=1<<e.group,t=half()
@@ -975,6 +1084,7 @@ function requestWalk(c,pos,p){
  p.sendMessage('已申请 '+labels[e.group]+'，下一轮绿灯放行。')
 }
 function render(c,t){
+ if(!c.dirty&&c.demand&&c.mode===0&&c.demand.end===Infinity&&!c.retry){c.t=t;return}
  if(!c.dirty&&(c.mode===3||(c.mode===2&&(!viewers.length||t%2))||(c.mode===0&&t%2&&c.t===t-1&&!c.flash)))return
  if(c.dirty){
   if(c.rev&&c.observedMode!==c.mode){
@@ -989,7 +1099,12 @@ function render(c,t){
  if(c.dirty&&!c.solar)crossing(c)
  c.t=t;c.dirty=false
  const arr=c.frames??=new Uint16Array(8)
- const stamp2=profileUntil>=0?Date.now():0;frame(c.plan,t,c.mode,c.offset,arr);if(stamp2)cost.phase+=Date.now()-stamp2
+ const stamp2=profileUntil>=0?Date.now():0
+ if(c.plan.smart&&c.mode===0){
+  if(c.demand)c.urgent=demandFrame(c.plan,c.demand,t,arr)
+  else{arr.fill(319);c.urgent=false}
+ }else c.urgent=frame(c.plan,t,c.mode,c.offset,arr)
+ if(stamp2)cost.phase+=Date.now()-stamp2
  if(c.solar){renderSolar(c,t,arr);watchBoundary(c,t);return}
  const a=c.call
  if(a){
@@ -1032,6 +1147,9 @@ function render(c,t){
    const stamp3=profileUntil>=0?Date.now():0;paint(c.d,e,value);if(stamp3)cost.paint+=Date.now()-stamp3
    if(e.retry)c.retry=true
    else if(viewers.length)illuminate(c.d,e,value,c)
+ }
+ if(c.demand&&(c.markers||c.demand.step!==0||c.demand.end!==Infinity)){
+  try{walkFeedback(c,t)}catch{cost.error='过街提示暂不可用'}
  }
  watchBoundary(c,t)
 }
@@ -1616,6 +1734,7 @@ function index(){
   indexed=true
 }
 function halt(){
+ for(const c of live)if(c.demand)clearWalk(c)
   scannedView=-1
  boundary.clear();lastHalf=-1
   extras.clear()
@@ -1934,7 +2053,7 @@ async function devicePanel(p,b,chosen=null,draft=null){
   return await f.show()
  }
  const show=new ObservableBoolean(initialShow,{clientWritable:true})
- if(kind===10)f.label('普通右键申请过街，潜行右键设置。停用同组全部按钮后恢复自动放行。')
+ if(kind===10)f.label('右键申请，潜行右键设置。感应过街至少需要一个同向按钮，固定简易配时无需申请。')
  if(kind===11)f.label('横线停车，圆点过渡。选择直行、左转或右转通道，放行时显示对应的白线。')
  if(kind>=12&&kind<16)f.label('同向连续铺设自动合并。设置和解绑作用于整段（'+(item?.len??1)+' 格）。朝向由放置方向决定。')
  f.toggle(kind===16?'显示行人读秒':kind>=12?'启用灯带或地灯':kind===11?'启用电车信号':kind===10?'启用按键过街':kind===5?'绿灯时交替迈步':kind===9?'开启提示屏':kind===6?'显示剩余秒数':'显示倒计时',show)
@@ -2056,7 +2175,7 @@ const readTool=(id,fallback={})=>JSON.parse(world.getDynamicProperty(id)||'null'
 const toolMeta=c=>readTool(toolboxKey(c.id))
 const stamp=c=>[c.pattern,c.offset,c.extended,c.mode,layout(c.p,c.list,radius(c))].join('|')
 const settingsOf=(c,m)=>({pattern:c.pattern,offset:c.offset,extended:c.extended,shape:m.shape??0,mode:c.mode})
-const describePlan=s=>junctions[s.shape]+' · '+compile(s.pattern).total+' 秒'
+const describePlan=s=>junctions[s.shape]+' · '+planName(compile(s.pattern))
 const reportNames=['正常内容','黄闪','全红','关灯','施工','临时封道']
 const reportText=['','路口黄闪　减速慢行','交通管制　禁止通行','','前方施工　注意避让','左车道封闭']
 function boardNotice(e,cfg){
@@ -2141,6 +2260,11 @@ function commitTiming(c,s,m,extra={}){
  }
  if(next.uid)next.notice=next.override||s.mode
  const plan=sharedPlan(s.pattern)
+ if(plan.smart&&s.mode===0){
+  const error=crossingHeads(c,plan,true)
+  if(error)throw Error(error)
+  if(s.offset)throw Error('感应过街不能设置周期偏移。')
+ }
  const assign=(state,plan)=>Object.assign(c,{pattern:state.pattern,offset:state.offset,mode:state.mode,extended:state.extended,plan})
  const key=toolboxKey(c.id),raw=world.getDynamicProperty(key)
  world.setDynamicProperty(key,JSON.stringify(next))
@@ -2174,21 +2298,144 @@ function editor(p,c,title){
 function nextForm(p,show){
  system.run(()=>{try{Promise.resolve(show()).catch(err=>p.sendMessage(String(err)))}catch(err){p.sendMessage(String(err))}})
 }
+const simpleKinds=['人行横道','十字路口','丁字路口','单向道路','自定义路口','铁路道口']
+function planName(plan){
+ return plan.smart?(plan.fallback?'按键优先 · 定时放行':'感应过街 · 无人申请时车行常绿'):plan.total+' 秒一轮'
+}
+function chooseSimple(p,c){
+ const {f,button}=editor(p,c,'选择路口类型')
+ f.label('先选现场布局。预览并确认后才会替换当前配时。')
+ button('人行横道 · 车辆与行人交替',()=>nextForm(p,()=>easyForm(p,c,0)))
+ for(const k of [1,2,3,5,4])button(simpleKinds[k],()=>nextForm(p,()=>easyForm(p,c,k)))
+ button('返回控制箱',()=>nextForm(p,()=>panel(p,c)))
+ return f.show()
+}
+function easyForm(p,c,k,draft){
+ const {f,button,m}=editor(p,c,simpleKinds[k]+' · 简易配时')
+ const old=draft||settingsOf(c,m),plan=compile(old.pattern)
+ const v=plan.simple?.[0]===k?plan.simple:null
+ const switches=(title,on,visible)=>{
+  const obs=new ObservableBoolean(!!on,{clientWritable:true})
+  f.toggle(title,obs,visible?{visible}:{})
+  return obs
+ }
+ const seconds=(label,n,visible)=>{
+  const obs=new ObservableString(String(n),{clientWritable:true})
+  f.textField(label+'（秒）',obs,visible?{visible}:{})
+  return ()=>{
+   const s=obs.getData().trim()
+   if(!/^\d{1,3}$/.test(s))throw Error(label+'请填整数秒数。')
+   return Number(s)
+  }
+ }
+ const green=(title,value,visible)=>{
+  const read=seconds(title,value,visible)
+  return ()=>{
+   const n=read()
+   if(n<4||n>159)throw Error(title+'请填 4–159 秒。')
+   return n
+  }
+ }
+ const auto=switches('应用后自动运行（关闭则全红）',old.mode===0)
+ if(!v)f.label('新方案不会改动灯具分组。未启用的方向保持红灯。')
+ let read,shape=()=>k===1?0:5
+ if(k===0){
+  const axis=v?.[1]??(c.list.some(e=>e.group===0&&[0,2].includes(e.kind))&&!c.list.some(e=>e.group===4&&[0,2].includes(e.kind))?0:1)
+  const road=dropdown(f,'通行方向',['南北行车 · 东西过街','东西行车 · 南北过街'],axis)
+  f.label('行人方向按行走路线判断。请把两侧行人灯和按钮设为同一个过街方向。')
+  const drive=green('机动车正常绿灯',v?.[2+4*axis]??35)
+  const walk=green('行人绿灯（含绿闪）',v?.[9-4*axis]??20)
+  const sense=switches('按按钮申请过街',v?v[16]&1:c.list.some(e=>e.kind===10&&e.show))
+  const hold=switches('无人申请时保持机动车绿灯',!v||!(v[16]&32),sense)
+  f.label('关闭常绿后，车行时间到也会放行行人。两侧按钮共享一次申请。',{visible:sense})
+  const early=switches('收到申请后提前结束机动车绿灯',v?v[16]&2:true,sense)
+  f.label('提前结束时只需满足最短绿灯和准备时间。关闭后至少放完正常绿灯。',{visible:sense})
+  const both=new ObservableBoolean(false)
+  const refresh=()=>both.setData(!!(sense.getData()&&early.getData()))
+  sense.subscribe(refresh);early.subscribe(refresh);refresh()
+  const min=seconds('机动车最短绿灯',v?.[13]??15,both)
+  const prep=seconds('按下后至少等待',v?.[14]??5,sense)
+  const cool=seconds('恢复车行后再次申请间隔',v?.[15]??15,sense)
+  const marker=switches('在两侧按钮上方显示状态',v?v[16]&4:true,sense)
+  const tone=switches('受理时播放提示音',v?v[16]&8:true,sense)
+  const eta=switches('显示预计等待时间',v?v[16]&16:true,sense)
+  read=()=>{
+   const dir=road(),a=Array(8).fill(0),n=drive(),on=sense.getData()
+   a[dir*4]=n;a[7-dir*4]=walk()
+   return [k,dir,...a,...gaps(),both.getData()?min():Math.min(15,n),on?prep():5,on?cool():15,
+    [sense,early,marker,tone,eta].reduce((s,x,i)=>s+(x.getData()?1<<i:0),hold.getData()?0:32)]
+  }
+ }else{
+  if(k===5)f.label('适用于已编组的电车专用灯和道路灯。列车与车辆分开放行。独立铁路信号机仍由现场操作。')
+  if(k===2){
+   const missing=dropdown(f,'哪一侧没有道路？',['北侧','东侧','南侧','西侧'],old.shape>=1&&old.shape<=4?old.shape-1:0)
+   shape=()=>missing()+1
+  }
+  const dir=k===3?dropdown(f,'行车方向',['南北','东西'],v?.[1]??1):()=>0
+  f.label('同一方向的同组灯同步。每次只放行一组，红灯时间自动计算。')
+  const inputs=[]
+  for(let g=0;g<8;g++){
+   if(k===3&&g>=4)break
+   if(k===5&&g%4!==0)continue
+   const id=k===3?g+4*(v?.[1]??1):g
+   const name=k===3?['直行','左转','右转','横穿道路的行人'][g]:labels[g]
+   const on=switches(name,v?v[k===3&&g===3?9-4*v[1]:2+id]:g%4===0||k===1&&g%4===1)
+   const n=green(name+'绿灯',v?.[k===3&&g===3?9-4*v[1]:2+id]||[35,12,12,20][g%4],on)
+   inputs[g]=()=>on.getData()?n():0
+  }
+  read=()=>{
+   const a=Array(8).fill(0),axis=dir()
+   inputs.forEach((get,g)=>{a[k===3?(g===3?7-axis*4:g+axis*4):g]=get()})
+   return [k,axis,...a,...gaps(),15,5,15,0]
+  }
+ }
+ const more=switches('调整黄灯、全红和绿闪',false)
+ const yellow=seconds('机动车黄灯 1–3',v?.[10]??3,more)
+ const red=seconds('全红 1–10',v?.[11]??2,more)
+ const blink=seconds('绿灯末尾闪烁 0–3',v?.[12]??3,more)
+ const gaps=()=>[yellow(),red(),blink()]
+ button('预览并检查',()=>{
+  const pattern='S1:'+JSON.stringify(read()),chosen=compile(pattern)
+  const s={...old,pattern,shape:shape(),offset:chosen.smart?0:old.offset,mode:auto.getData()?0:2}
+  nextForm(p,()=>previewTiming(p,c,s,'',{},()=>easyForm(p,c,k,s)))
+ })
+ button('重选路口类型',()=>nextForm(p,()=>chooseSimple(p,c)))
+ button('取消并返回控制箱',()=>nextForm(p,()=>panel(p,c)))
+ return f.show()
+}
+function explainSimple(f,plan){
+ if(plan.smart){
+  const at=Math.min(5,plan.rows[0].green-1),delay=Math.min(plan.fallback?plan.rows[0].green-at:Infinity,driveDelay(plan,at))
+  f.label(labels[plan.car]+(plan.fallback?'按时放行，按键可申请提前过街。':'无人申请时保持绿灯。'))
+  f.label('车行至少 '+((plan.flags&2)?plan.min:plan.rows[0].green)+' 秒，申请后预留 '+plan.prep+' 秒。')
+  const hint=new ObservableString('模拟不会改变现场灯色。')
+  f.button('模拟在车行开始后 '+at+' 秒按下',()=>hint.setData('已受理 → '+delay+' 秒后黄灯 → '+(delay+plan.yellow+plan.red)+' 秒后行人绿灯。'))
+  f.label(hint)
+  f.label('恢复车行后 '+plan.cool+' 秒可再次申请。')
+ }else f.label('按下表循环，无需按过街按钮。')
+ for(const r of plan.rows)f.label(labels[r.g]+(plan.smart&&!plan.fallback&&r.g===plan.car?'按申请结束':'绿灯 '+r.green+' 秒')+(r.amber?' → 黄灯 '+r.amber+' 秒':'')+' → 全红 '+plan.red+' 秒')
+ f.label('绿灯最后 '+plan.blink+' 秒闪烁，已计入绿灯时间。')
+}
+
+
 function previewTiming(p,c,s,reason='',extra={},back){
  const plan=compile(s.pattern),{lines,risks,notes}=inspectTiming(c,s)
- const {f,m,button}=editor(p,c,'配时预览 · '+plan.total+' 秒')
- f.label(junctions[s.shape]+' · '+modes[s.mode]+' · 偏移 '+s.offset+' 秒')
+ const {f,m,button}=editor(p,c,'配时预览 · '+planName(plan))
+ f.label((plan.simple?simpleKinds[plan.simple[0]]:junctions[s.shape])+' · '+modes[s.mode]+(plan.smart?'':' · 偏移 '+s.offset+' 秒'))
  if(reason)f.label(reason)
- f.label('按自动模式列出绿灯。每段后有 3 秒黄灯和 2 秒全红，行人按钮按申请放行。')
- for(const line of lines)f.label(line)
+ if(plan.simple)explainSimple(f,plan)
+ else f.label('按自动模式列出绿灯。每段后有 3 秒黄灯和 2 秒全红，行人按钮按申请放行。')
+ if(!plan.simple)for(const line of lines)f.label(line)
+ const blocked=plan.smart&&s.mode===0&&crossingHeads(c,plan,true)
+ if(blocked)f.label('§c无法启用感应过街。'+blocked)
  f.label('体检 · '+risks.length+' 项冲突提示，'+notes.length+' 项待核对')
  for(const t of risks)f.label('§c核查 · '+t)
  for(const t of notes.slice(0,10))f.label('§e提示 · '+t)
  if(notes.length>10)button('查看其余提示',()=>nextForm(p,()=>showChecks(p,c,notes,()=>previewTiming(p,c,s,reason,extra,back))))
  f.label('仅检查本箱记录与灯面方向。特殊车道和未接入的设备需现场核对。')
- button(risks.length?'确认冲突提示并应用':'确认应用',()=>{
+ if(!blocked)button(risks.length?'确认冲突提示并应用':'确认应用',()=>{
   commitTiming(c,s,m,extra)
-  p.sendMessage('已应用 · '+modes[s.mode]+' · '+plan.total+' 秒')
+  p.sendMessage('已应用 · '+modes[s.mode]+' · '+planName(plan))
  })
  if(back)button('返回修改',()=>nextForm(p,back))
  f.button('取消，不改变路口',()=>f.close())
@@ -2244,12 +2491,13 @@ function templatesPanel(p,c){
  const saved=readTool(templateKey,[]),copy=timingCopies.get(p.id)
  const options=[...(copy?[{...copy,name:'刚复制的配时'}]:[]),...saved,
   {name:'标准十字',pattern:DEFAULT,shape:0},{name:'标准丁字（北侧无路）',pattern:teeTiming,shape:1}]
- const pick=dropdown(f,'使用方案',options.map(t=>t.name+' · '+compile(t.pattern).total+' 秒'),0)
+ const pick=dropdown(f,'使用方案',options.map(t=>t.name+' · '+planName(compile(t.pattern))),0)
  const angle=dropdown(f,'顺时针旋转',['不旋转','90°','180°','270°'],0)
  f.label('旋转只交换南北、东西通道并转动缺口，保留本箱灯具、运行模式和偏移。')
  button('预览并体检',()=>{
   const src=options[pick()],turns=angle()
   const s={...settingsOf(c,m),...rotateTiming(src.pattern,src.shape,turns),extended:src.extended??c.extended}
+  if(compile(s.pattern).smart)s.offset=0
   nextForm(p,()=>previewTiming(p,c,s,src.name+' · 顺时针 '+turns*90+'°',{},()=>templatesPanel(p,c)))
  })
  if(saved.length)button('管理已存模板',()=>nextForm(p,()=>deleteTemplate(p,c)))
@@ -2277,6 +2525,7 @@ function historyPanel(p,c){
  return f.show()
 }
 function wavePanel(p,c){
+ if(c.plan.smart)return p.sendMessage('感应过街没有固定周期，请先关闭按键申请。')
  const {f,m,button,field}=editor(p,c,'主干道绿波')
  const start=waveStarts.get(p.id)
  f.label('先在起点选方向和车速，再到沿线各箱填距起点的累计米数。按首次直行绿灯对齐，时间取整秒。')
@@ -2383,14 +2632,22 @@ async function panel(p,c,advanced=false,draft=null){
  }
  if(!advanced){
   const mode=dropdown(f,'运行方式',['自动切换红绿灯','只闪黄灯','全部红灯','关闭所有灯'],current.mode)
-  const [a,b]=compile(current.pattern).rows
+  const active=compile(current.pattern)
+  if(!c.solar){
+   const k=active.simple?.[0]
+   if(active.smart)f.label(c.mode?'感应过街已暂停':!c.demand?'灯具不齐，保持全红':c.demand.step===3?'行人正在过街':c.demand.end===Infinity?'等待申请 · 机动车常绿':c.demand.step===0&&!c.demand.requested?'定时车行 · 可按键申请':'正在切换灯色')
+   button(k===undefined?'简易配时 · 选择路口类型':'简易配时 · '+simpleKinds[k],()=>nextForm(p,()=>k===undefined?chooseSimple(p,c):easyForm(p,c,k)))
+   if(k!==undefined)button('更换路口类型',()=>nextForm(p,()=>chooseSimple(p,c)))
+   if(k!==0)button('设置人行横道',()=>nextForm(p,()=>easyForm(p,c,0)))
+  }
+  const [a,b]=active.rows
   const simple=b&&current.pattern===standard(a.green,b.green)
   let straight,left
   if(simple){
    straight=field('直行绿灯（秒）',a.green)
    left=field('左转绿灯（秒）',b.green)
    f.label(c.solar?'南北、东西轮流放行。右转跟随直行。':'南北、东西轮流放行。右转和行人跟随同向直行。')
-  }else f.label('正在使用自定义配时。保存会保留原方案。')
+  }else f.label(active.simple?planName(active):'正在使用自定义配时。保存会保留原方案。')
   function readSimple(){
    const pattern=simple?standard(Number(straight()),Number(left())):c.pattern
    if(simple&&![straight(),left()].every(v=>Number.isInteger(+v)&&+v>=4&&+v<=159))throw Error('绿灯时长请填 4–159 秒的整数')
@@ -2413,7 +2670,7 @@ async function panel(p,c,advanced=false,draft=null){
    binding.set(p.id,{id:c.id,auto:true,until:system.currentTick+2400})
    p.sendMessage('依次右键灯具，自动识别方向。右键控制箱结束。')
   })
-  button('高级设置 · 编组和自定义配时',()=>system.run(()=>panel(p,c,true).catch(err=>p.sendMessage(String(err)))))
+  button('高级设置 · 设备编组与专家模式',()=>system.run(()=>panel(p,c,true).catch(err=>p.sendMessage(String(err)))))
   return await f.show()
  }
  const poles=new Map()
@@ -2452,6 +2709,12 @@ async function panel(p,c,advanced=false,draft=null){
    save(c)
  })
  button('解绑设备',()=>begin({id:c.id,group:-1}))
+ if(compile(current.pattern).simple){
+  f.label('当前使用简易配时。改用专家模式会新建方案，确认前保留原设置。')
+  button('改用专家模式',()=>nextForm(p,()=>panel(p,c,true,{...current,pattern:DEFAULT})))
+  button('返回控制箱',()=>nextForm(p,()=>panel(p,c)))
+  return await f.show()
+ }
  f.label('配时  ·  A 到 H 顺序。G 绿，R 红，- 熄灭。每段另加 3 秒黄灯和 2 秒全红。')
  f.label('默认 A/B/C/D 为南北中灯、左转、右转、行人，E/F/G/H 为东西同序。')
  const pattern=field('每段填秒数和 8 个灯态，用 / 分隔',current.pattern)
@@ -2461,6 +2724,7 @@ async function panel(p,c,advanced=false,draft=null){
   const seconds=Number(offset())
   if(!offset()||!Number.isInteger(seconds)||seconds<0||seconds>1979)throw Error('偏移范围 0–1979 秒')
   const text=pattern().toUpperCase()
+  if(text.startsWith('S1:')&&text!==current.pattern)throw Error('请在简易配时里修改此方案。')
   compile(text)
   return {...current,mode,pattern:text,offset:seconds,extended:extended()}
  }
