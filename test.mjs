@@ -152,7 +152,8 @@ for(const id of catalog.groups[0].items){
   assert.deepEqual(model.bones[0].cubes[0].size,[16,16,2])
   assert.deepEqual(model.bones[0].cubes[0].origin,[-8,0,6])
   assert(!block.components['minecraft:tick'])
-  assert.deepEqual(block.description.states['lds:glow'],Array.from({length:13},(_,i)=>i))
+  assert.deepEqual(block.description.states['lds:glow'],Array.from({length:14},(_,i)=>i))
+  assert.equal(block.components['minecraft:geometry'].bone_visibility.body,"q.block_state('lds:glow') != 13")
   const colors=[]
   for(let i=0;i<=12;i++){
    for(const [face,turn] of Object.entries({north:0,west:90,south:180,east:-90})){

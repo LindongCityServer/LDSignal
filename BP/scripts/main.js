@@ -109,7 +109,7 @@ function sleep(c){
   clearLED(c.p)
   live.delete(c);lane(c).delete(c)
   if(signLinks.size)syncSignals(c)
-  if(!live.size&&!screens.size&&!wakeBoards.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
+  if(!live.size&&!screens.size&&!wakeBoards.size&&!vmJobs.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
 // Binding checks run only on user interaction, never in the animation loop.
 // Runs are stored from the lower coordinate, independent of build order.
@@ -506,7 +506,7 @@ function tintBands(e,vertical,pick){
  e.tint=(vertical?'v':'h')+band
 }
 function tileGlow(e,pos,value){
- if(!value||!e.tint)return value
+ if(value===13||!value||!e.tint)return value
  const j=e.tint[0]==='v'?e.h-1-(pos.y-e.p.y):
   e.face===0||e.face===3?e.w-1-(pos[e.k]-e.p[e.k]):pos[e.k]-e.p[e.k]
  const hue=Number(e.tint[j+1])
@@ -1383,7 +1383,7 @@ const vmColors=['§c','§e','§a','§f','§b','§6']
 function vmRecord(d,x,y,z,w,h,face){
  const k=face%2?'z':'x',p={x,y,z},mid={x,y:y+(h-1)/2,z}
  mid[k]+=(w-1)/2
- return {...mid,d,p,k,w,h,face,vm:true,id:'vb1:'+d.id+':'+[x,y,z,w,h,face].join(','),cell:cell(d,x>>7,z>>7)}
+ return {...mid,d,p,k,w,h,face,vm:true,id:'vb1:'+d.id+':'+[x,y,z,w,h,face].join(','),cell:cell(d,Math.floor(mid.x/128),Math.floor(mid.z/128))}
 }
 let boardRevision=-1,boardNight
 function vmIndex(e){
@@ -1436,7 +1436,7 @@ function vmScan(b,editing=false,single=false){
   count++
   left=Math.min(i,left);right=Math.max(i,right);low=Math.min(j,low);high=Math.max(j,high)
   if(editing&&(right-left>=32||high-low>=6))return isolated()
-  if(right-left>=32||high-low>=6)throw Error('单屏最多 32 格宽、6 格高，请留一格分屏。')
+  if(right-left>=32||high-low>=6)throw Error('自动拼屏最多 32 × 6，可手动扩展至 128 × 128。')
   todo.push([i+1,j],[i-1,j],[i,j+1],[i,j-1])
  }
  const w=right-left+1,h=high-low+1
@@ -1455,12 +1455,12 @@ function vmScan(b,editing=false,single=false){
 // A changed target supersedes the pending colour without allocating per tile.
 const vmJobs=new Set()
 function vmLight(e,lit){
- const value=lit?e.hue+(e.night?6:0):0
- if(e.target===value&&e.lastTint===e.tint)return
+ const value=e.hidden?13:lit?e.hue+(e.night?6:0):0
+ if(e.target===value&&(e.hidden||e.lastTint===e.tint))return
  e.lastTint=e.tint;e.target=value
  if(!vmJobs.has(e))e.lightIndex=0
  e.remaining=e.w*e.h
- vmJobs.add(e)
+ vmJobs.add(e);ensureTimer()
 }
 function vmPaintTile(e,pos,value){
  value=tileGlow(e,pos,value)
@@ -1477,6 +1477,7 @@ function vmDrain(){
   while(budget&&e.remaining){
    budget--
    const pos=vmTile(e,e.lightIndex)
+   if(e.retired&&(e.retain&&vmContains(e.retain,pos)||vmAt(e.d,pos)))continue
    try{if(!vmPaintTile(e,pos,e.target))e.retryLight=true}
    catch{e.retryLight=true}
    e.lightIndex=(e.lightIndex+1)%n
@@ -1486,9 +1487,16 @@ function vmDrain(){
   if(!e.remaining)vmJobs.delete(e)
   if(!budget)break
  }
+ if(!screens.size&&!live.size&&!wakeBoards.size&&!vmJobs.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
 // A cleared or detached tile will no longer be indexed after the edit.
 function vmBlackout(e,retain){
+ if(retain&&vmContains(retain,e.p)&&vmContains(retain,vmTile(e,e.w*e.h-1)))return
+ if(e.w*e.h>192){
+  const task={...e,retired:true,retain,lightIndex:0,remaining:e.w*e.h,target:0}
+  vmJobs.add(task);ensureTimer()
+  return
+ }
  for(let i=0;i<e.w*e.h;i++){
   const pos=vmTile(e,i)
   if(retain&&vmContains(retain,pos))continue
@@ -1504,7 +1512,7 @@ function vmSleep(e){
  if(vmJobs.delete(e)||e.retryLight)e.target=undefined
  e.retryLight=false
  clearText(e);vmLive.delete(e)
- if(!screens.size&&!live.size&&!wakeBoards.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
+ if(!screens.size&&!live.size&&!wakeBoards.size&&!vmJobs.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
 function vmForget(e,replacement){
  if(e.id!==replacement?.id){
@@ -1600,16 +1608,17 @@ function vmWake(e,config,level){
    if((e.h>1||(e.w-1)%16)&&!verify(e.w*e.h-1))return
    config=JSON.parse(world.getDynamicProperty(e.id))
   }
+  e.hidden=!!config.hidden
   if(config.enabled!==false&&config.follow)config=boardNotice(e,config)
   if(config.enabled===false){
    if(e.noticeId)vmLive.add(e)
    e.disabled=true
-   if(e.target!==0)vmBlackout(e)
-   e.target=0
+   if(e.hidden||e.target===13||e.w*e.h>192)vmLight(e,false)
+   else{if(e.target!==0)vmBlackout(e);e.target=0}
    return
   }
   if(config.guide?.enabled){subscribeGuide(e,config.guide);updateGuide(e)}else vmRender(e,config)
-  if(!e.text&&e.noticeId){e.disabled=true;vmLive.add(e)}
+  if(!e.text){e.disabled=true;vmLive.add(e);vmLight(e,false)}
   if(e.text){
    e.night=(level??fillLevel())===2
    vmLive.add(e);vmLight(e,true);ensureTimer()
@@ -1653,8 +1662,9 @@ function vmRefresh(level){
  }
 }
 function vmExtend(b){
+ if(pendingPanel?.r.d.id===b.dimension.id&&vmContains(pendingPanel.r,b.location))pendingPanel.changed=true
  let touching=false
- vmNear(b.dimension,b.location,e=>{if(vmContains(e,b.location,1))touching=true})
+ vmNear(b.dimension,b.location,e=>{if(e.w<=32&&e.h<=6&&vmContains(e,b.location,1))touching=true})
  if(!touching)return
  try{
   const {r,old}=vmScan(b)
@@ -1673,6 +1683,57 @@ function vmRemove(e,p){
  const q=vmTile(e,u+v*e.w)
  vmSave(vmRecord(e.d,q.x,q.y,q.z,w,h,e.face),e,JSON.parse(world.getDynamicProperty(e.id)))
 }
+// Manual bounds never enlarge automatic flood fill. Only one validation runs at once.
+let pendingPanel
+function panelSize(p,b){
+ const {f,r,old,cfg,button,number,flag}=boardForm(p,b,'手动扩展与模型')
+ f.label('当前 '+r.w+' × '+r.h+'。先铺好同向矩形屏块，再填各边增加的格数。每边总长最多 128 格。')
+ const along=r.k==='x'?['向西','向东']:['向北','向南']
+ const read=[...along,'向下','向上'].map(name=>number(name+'增加',0,0,127))
+ const model=flag('显示屏幕模型',!cfg.hidden)
+ f.label('关闭后隐藏面板和背架，保留内容和点击区域。扩展后锁定尺寸。')
+ button('应用尺寸和模型',()=>{
+  const [lo,hi,down,up]=read.map(get=>get())
+  const w=r.w+lo+hi,h=r.h+down+up
+  if(w>128||h>128)throw Error('宽和高均不能超过 128 格。')
+  const q=vmRecord(r.d,r.p.x-(r.k==='x'?lo:0),r.p.y-down,r.p.z-(r.k==='z'?lo:0),w,h,r.face)
+  const next={rows:['',''],...cfg,hidden:!model.getData(),lock:q.id!==r.id||cfg.lock}
+  validatePanel(p,b.location,q,old,next)
+ })
+ button('返回',()=>nextForm(p,()=>vmPanel(p,b)))
+ return f.show()
+}
+function validatePanel(p,anchor,r,old,cfg){
+ if(pendingPanel)throw Error('正在检查另一块屏幕，请稍后再试。')
+ const job=pendingPanel={r}
+ const raw=old&&world.getDynamicProperty(old.id)
+ let index=0
+ function step(){
+  if(job!==pendingPanel)return
+  try{
+   if(job.changed||!p.isValid||!p.hasTag('ldsignal.edit')||p.dimension.id!==r.d.id||dist(p.location,anchor)>100||
+      old&&(!vmCells.get(old.cell)?.has(old)||world.getDynamicProperty(old.id)!==raw))throw Error('屏幕、权限或位置已变更，请重新打开。')
+   const end=Math.min(index+128,r.w*r.h)
+   for(;index<end;index++){
+    const pos=vmTile(r,index)
+    if(!vmMatch(r.d.getBlock(pos),r.face))throw Error('请检查 '+coords(pos)+' 的屏块、朝向和区块加载情况。')
+   }
+   if(index<r.w*r.h){system.run(step);return}
+   vmNear(r.d,r,e=>{
+    const k=r.k
+    if(e!==old&&k===e.k&&e.p[k]<r.p[k]+r.w&&r.p[k]<e.p[k]+e.w&&e.p.y<r.p.y+r.h&&r.p.y<e.p.y+e.h&&
+       (k==='x'?e.p.z===r.p.z:e.p.x===r.p.x))throw Error('范围内有其他已设置的屏幕，请先清空或缩小范围。')
+   })
+   vmSave(r,old,cfg)
+   pendingPanel=undefined
+   p.sendMessage('已连接 '+r.w+' × '+r.h+'，模型'+(cfg.hidden?'已关闭':'已开启')+'。')
+  }catch(err){pendingPanel=undefined;if(p.isValid)p.sendMessage(String(err))}
+ }
+ if(r.w*r.h>128)p.sendMessage('正在检查 '+r.w+' × '+r.h+'，请留在原处。')
+ step()
+}
+
+
 async function vmPanel(p,b){
  const {r,old}=vmScan(b,true)
  const cfg=old?JSON.parse(world.getDynamicProperty(old.id)):{}
@@ -1698,6 +1759,7 @@ async function vmPanel(p,b){
  refresh()
  const select=(name,v,items,visible)=>f.dropdown(name,v,items.map((label,value)=>({label,value})),visible?{visible}:{})
  if(cfg.guide?.enabled)f.label('智能模板已启用。保存普通整屏会暂停智能模板，保留列表。')
+ button('手动扩展与模型',()=>nextForm(p,()=>panelSize(p,b)))
  button('智能模板与轮播',()=>nextForm(p,()=>guideMenu(p,b)))
  button('设置道路路况',()=>nextForm(p,()=>roadMenu(p,b)))
  if(cfg.follow)f.label('联动控制箱　'+(readTool(toolboxKey(cfg.follow.id)).name||'')+' '+cfg.follow.id)
@@ -1773,7 +1835,7 @@ async function vmPanel(p,b){
   const styles=readStyles()
   const target=one?vmScan(b,false,true).r:r
   if(one&&old)vmRemove(old,b.location)
-  vmSave(target,one?undefined:old,{styles,guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
+  vmSave(target,one?undefined:old,{hidden:cfg.hidden,styles,guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
   p.sendMessage('已保存 '+target.w+' × '+target.h+' 情报板。'+(signal&&!cfg.follow?'请在控制箱的情报板联动中点选此屏。':''))
  }
  button('保存整屏',()=>saveBoard())
@@ -1864,6 +1926,7 @@ function index(){
   indexed=true
 }
 function halt(){
+ pendingPanel=undefined
  for(const c of live)if(c.demand)clearWalk(c)
   scannedView=-1
  boundary.clear();lastHalf=-1
@@ -1912,7 +1975,7 @@ world.afterEvents.playerBreakBlock.subscribe(({block:b,brokenBlockPermutation:ol
    baseChanged(b.dimension,b.location)
   }
   if(old.type.id==='lds:pole'||old.type.id==='lds:led_pole')joinArms(b.dimension,b.location)
-  if(old.type.id===vmType){const sign=vmAt(b.dimension,b.location);if(sign)vmRemove(sign,b.location);return}
+  if(old.type.id===vmType){if(pendingPanel?.r.d.id===b.dimension.id&&vmContains(pendingPanel.r,b.location))pendingPanel.changed=true;const sign=vmAt(b.dimension,b.location);if(sign)vmRemove(sign,b.location);return}
   if(old.type.id===fillId){trackFill(b.dimension,b.location,false);return}
   if(cabinetTypes.includes(old.type.id))expand(section(b.dimension,b.location),b.dimension,b.location,0)
   const id=key(b.dimension,b.location),c=boxes.get(id)
@@ -3103,7 +3166,7 @@ function boardTasks(){
   if(!e.text&&!e.disabled&&vmCells.get(e.cell)?.has(e)&&viewers.some(v=>v.d===e.d.id&&dist(e,v.p)<=16384))vmWake(e,undefined,level??=fillLevel())
   if(!--budget)return
  }
- if(!screens.size&&!live.size&&!wakeBoards.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
+ if(!screens.size&&!live.size&&!wakeBoards.size&&!vmJobs.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
 function guideClock(g){
  if(!g.real)return {minute:Math.floor(((world.getTimeOfDay()+6000)%24000)*.06),day:1}

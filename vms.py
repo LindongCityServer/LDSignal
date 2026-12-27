@@ -49,9 +49,9 @@ def vms(root,put,blocks,names,perms,terrain):
     icon['uv']['north']=front['uv']['north']
     put('RP/models/blocks/vms.geo.json',{'format_version':'1.21.0','minecraft:geometry':[model(geo,[front,post]),model(geo+'_icon',[icon])]})
     desc=dict(identifier=ident,menu_category=dict(category='construction',group='lds:signals'),traits={'minecraft:placement_direction':dict(enabled_states=['minecraft:cardinal_direction'],y_rotation_offset=180)})
-    desc['states']={'lds:glow':list(range(13))}
+    desc['states']={'lds:glow':list(range(14))}
     mat=material(0)
     box=dict(origin=[-8,0,5.5],size=[16,16,2.5])
-    comp={'minecraft:geometry':dict(identifier=geo),'minecraft:material_instances':mat,'minecraft:selection_box':box,'minecraft:collision_box':False,'minecraft:light_dampening':0,
+    comp={'minecraft:geometry':dict(identifier=geo,bone_visibility={'body':"q.block_state('lds:glow') != 13"}),'minecraft:material_instances':mat,'minecraft:selection_box':box,'minecraft:collision_box':False,'minecraft:light_dampening':0,
           'minecraft:item_visual':dict(geometry=dict(identifier=geo+'_icon'),material_instances=mat),'lds:align_vms':{}}
     put('BP/blocks/vms.json',{'format_version':'1.26.60','minecraft:block':dict(description=desc,components=comp,permutations=rules)})
