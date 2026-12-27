@@ -3090,7 +3090,7 @@ function guideState(e){
   const w=world.getDynamicProperty(weatherKey(e.d.id))
   if(w==='Rain'||w==='Thunder'||w===1||w===2)return {type:13,limit:g.rain,msg:w==='Thunder'||w===2?'雷暴预警　谨慎驾驶':'雨天路滑　保持车距'}
  }
- if(s.type===2)return {type:2,aspects:routeAspects(e,linked)}
+ if(s.type===2)return {type:2,roads:s.roads,aspects:routeAspects(e,linked)}
  if(s.type===9)return {...s,parts:s.parts.map(p=>signalPart(p,linked,s.group))}
  if(s.type===5)return {type:5,msg:signalLabel(linked,s.group)}
  if(s.type===6){
@@ -3165,7 +3165,7 @@ function renderGuide(e,s){
    if(side)mapStroke(e,true,.16*side*w,.32*w,hue)
    else mapStroke(e,false,.069*h,.228*h,hue)
    const status=['无信号','红灯','黄灯','绿灯'][hue]
-   label(['左转','直行','右转'][i]+' '+status,.33*side,side?-.264:.326,.32,.25,hue?vmColors[hue-1]:'§7')
+   label((s.roads?.[i]||['左转','直行','右转'][i])+' '+status,.33*side,side?-.264:.326,.32,.25,hue?vmColors[hue-1]:'§7')
   })
  }else if(s.type===4)label(routeAdvice(s.data))
  else if(s.type===9){
@@ -3362,7 +3362,9 @@ function slotMenu(p,b,g,i){
  }
  const names=Array.from({length:3},(_,j)=>pickRoad('道路 '+(j+1),s.type===2?'':s.roads?.[j],roads))
  f.label('绕行请填写同一目的地的备选道路。',{visible:roads})
- f.label('按屏幕朝向读取左转、直行、右转灯色。请先连接控制箱。',{visible:show(2)})
+ const mapVisible=show(2)
+ f.label('路名可留空，默认显示方向。灯色跟随控制箱，与手动路况无关。',{visible:mapVisible})
+ const mapNames=['左转','直行','右转'].map((dir,j)=>input(dir+'路名（选填，最多 16 字）',s.type===2?s.roads?.[j]??'':'',mapVisible))
  const group=dropdown(f,'控制箱方向',labels,s.group??0,show(5))
  f.label('跟随已应用绿波偏移的控制箱。感应信号不预测秒数。',{visible:show(5,6)})
  const times=input('公交时段（空白全天）',s.times??'07:00-09:00,17:00-19:00',show(7))
@@ -3422,6 +3424,8 @@ function slotMenu(p,b,g,i){
    v.roads=names.map(get=>cleanLabel(get(),16)).filter(Boolean)
    if(!v.roads.length)throw Error('请至少选择一条道路。')
   }
+  // Keep empty positions so a right-turn label never shifts to the left.
+  if(t===2)v.roads=mapNames.map(read=>cleanLabel(read(),16))
   if(t===5)v.group=group()
   if(t===7){v.times=times();v.ranges=timeRanges(v.times)}
   if(t===9){
