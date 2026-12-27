@@ -1,7 +1,7 @@
 // One column per independently switched channel. Each row ends in 3 s amber + 2 s clearance.
 export const legacy='35 GR-GRR-R / 12 RG-RRR-R / 35 RR-RGR-G / 12 RR-RRG-R'
 export const standard=(straight,left)=>straight+' GRGGRRRR / '+left+' RGRRRRRR / '+straight+' RRRRGRGG / '+left+' RRRRRGRR'
-export const DEFAULT=standard(35,12)
+export const DEFAULT=standard(20,8)
 export const channels='ABCDEFGH'
 export const kinds=['round','left','through','right','uturn','ped','timer','bike','bike_left','screen','ped_button','tram','led_pole','led_arm','led_tile','road_stud','ped_column'].map(k=>'lds:'+k)
 export const titles=['圆盘','左转','直行','右转','掉头','行人','读秒','非机动车','左转非机动车','联动提示屏','行人控制钮','有轨电车专用信号灯','LED 信号灯竖杆','LED 信号灯横臂','发光地砖','发光道钉','立柱式行人信号灯']
@@ -196,7 +196,7 @@ export function boardPlan(message,options,cols){
 
 // Editor-only helpers. The live phase loop still uses compile() and frame().
 export const junctions=['十字路口','丁字 · 北侧无路','丁字 · 东侧无路','丁字 · 南侧无路','丁字 · 西侧无路','自定义']
-export const teeTiming='35 RRRRGRGG / 12 RRRRRGRR / 18 RGGRRRRR / 12 RRRGRRRR'
+export const teeTiming='20 RRRRGRGG / 8 RRRRRGRR / 18 RGGRRRRR / 12 RRRGRRRR'
 export function rotateTiming(pattern,shape,turns){
  const plan=compile(pattern),rows=plan.rows
  if(plan.simple){

@@ -290,7 +290,7 @@ function wake(c,page){
  if(!c.list){
    const [templates,rows]=page||readPage(section(c.d,c.p))
    let [mode,pattern,offset,i,extended]=rows[slot(c.p)]
-   if(pattern===legacy)pattern=DEFAULT
+   if(pattern===legacy)pattern=standard(35,12)
    if(c.solar)c.lastPhase=-1
    Object.assign(c,{mode,pattern,offset,extended,plan:sharedPlan(pattern),dirty:true,list:readDevices(c.p,templates[i],radius(c))})
  }
@@ -366,6 +366,9 @@ function advanceCaptions(now){
 function clearText(e){
  if(e?.animations){zoneBoards.delete(e);e.animations=undefined}
  if(e)clearLED(e)
+ clearCaption(e)
+}
+function clearCaption(e){
  if(!e?.text)return
  for(const text of e.text){
   clearCopies(text)
@@ -536,7 +539,8 @@ function drawText(d,b,e,n){
  const sections=column?e.sections||0:0
  const scale=column?(sections>1?Math.min(1.85,(sections+5/16)*.50):sections?.68:.50):Math.min(rows.length===2?1.31:1.65,6.42/longest)
  const old=e.playback
- if(e.text?.length!==rows.length||!!old!==!!plan||!plan&&e.panelScale!==scale)clearText(e)
+ // Retire all six rows and viewer copies together on a column aspect change.
+ if(column&&e.text&&e.captionColor!==n||e.text?.length!==rows.length||!!old!==!!plan||!plan&&e.panelScale!==scale)clearCaption(e)
  playing.delete(e)
  e.panelScale=scale
  e.playback=plan?Object.assign(plan,{index:0,remaining:plan.period+plan.hold,color,rows}):undefined
@@ -2471,7 +2475,7 @@ function easyForm(p,c,k,draft){
   const axis=v?.[1]??(c.list.some(e=>e.group===0&&[0,2].includes(e.kind))&&!c.list.some(e=>e.group===4&&[0,2].includes(e.kind))?0:1)
   const road=dropdown(f,'通行方向',['南北行车 · 东西过街','东西行车 · 南北过街'],axis)
   f.label('行人方向按行走路线判断。请把两侧行人灯和按钮设为同一个过街方向。')
-  const drive=green('机动车正常绿灯',v?.[2+4*axis]??35)
+  const drive=green('机动车正常绿灯',v?.[2+4*axis]??20)
   const walk=green('行人绿灯（含绿闪）',v?.[9-4*axis]??20)
   const sense=switches('按按钮申请过街',v?v[16]&1:c.list.some(e=>e.kind===10&&e.show))
   const hold=switches('无人申请时保持机动车绿灯',!v||!(v[16]&32),sense)
@@ -2508,7 +2512,7 @@ function easyForm(p,c,k,draft){
    const id=k===3?g+4*(v?.[1]??1):g
    const name=k===3?['直行','左转','右转','横穿道路的行人'][g]:labels[g]
    const on=switches(name,v?v[k===3&&g===3?9-4*v[1]:2+id]:g%4===0||k===1&&g%4===1)
-   const n=green(name+'绿灯',v?.[k===3&&g===3?9-4*v[1]:2+id]||[35,12,12,20][g%4],on)
+   const n=green(name+'绿灯',v?.[k===3&&g===3?9-4*v[1]:2+id]||[20,8,12,20][g%4],on)
    inputs[g]=()=>on.getData()?n():0
   }
   read=()=>{

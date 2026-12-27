@@ -51,6 +51,7 @@ for(const type of [...kinds,'lds:box','lds:large_box']){
  }
 }
 const p=compile(DEFAULT),arr=new Uint16Array(8)
+assert.equal(p.total,76);assert.equal(compile(lib.standard(35,12)).total,114)
 for(let t=0;t<2*p.total;t++){
  frame(p,t,0,0,arr)
  const green=n=>n>=160&&n<=318||n>321&&n<=324
@@ -270,7 +271,7 @@ for(const kind of [0,1,2,3,4,6,7,8]){
   }
  }
  for(let i=1;i<=3;i++){
-  frame(p,(35+3-i)*2,0,0,arr)
+  frame(p,(20+3-i)*2,0,0,arr)
   assert.equal(lib.visual(arr[0],kind,true,0,true),kind===6?324+i:320)
   assert.equal(lib.visual(arr[0],6,false),0)
   assert.equal(lib.visual(arr[0],9,true),2)
