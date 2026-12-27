@@ -1575,7 +1575,9 @@ function vmRender(e,cfg){
  const tint=vmColors[e.hue-1]
  if(combined)tintBands(e,false,u=>u*e.w<reserved?1:e.hue)
  const longest=plan?plan.width??cols:Math.max(1,...lines.map(s=>Array.from(s).length))
- const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/longest):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)
+ // Reserve symmetric room for the requested displacement, in local face coordinates.
+ const dx=!style&&!banner&&mode!==1&&mode!==2?(e.centerSteps||0)*e.w/400:0
+ const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/longest):Math.min((lines.length===1?3.05:1.49)*e.h,3.45*(e.w-2*Math.abs(dx))/longest)
  const [x,z]=normals[e.face],depth=.334
  e.text=[]
  e.panelView={face:e.face,depth,range:Infinity,parts:e.text}
@@ -1584,7 +1586,7 @@ function vmRender(e,cfg){
  for(const [i,line] of lines.entries()){
   const size=scale
   const y=e.y+.5+.096*size+(lines.length-1-2*i)*.218*e.h
-  addSignRow(e.d,e,e.face,x,z,depth,y,size,tint+((rich?rich.paint(line,tint):line)||' '),false,reserved/2)
+  addSignRow(e.d,e,e.face,x,z,depth,y,size,tint+((rich?rich.paint(line,tint):line)||' '),false,reserved/2+dx+(dx ? .012*(Math.min((lines.length===1?3.05:1.49)*e.h,3.45*e.w/longest)-size):0))
  }
  if(combined||style===3)addLimit(e,String(cfg.limit),combined?(reserved-e.w)/2:0)
  else if(style)laneIcon(e,[0,0,1,0,2,3,0,7][style],0,Math.min(e.w,e.h))
@@ -1608,6 +1610,7 @@ function vmWake(e,config,level){
    if((e.h>1||(e.w-1)%16)&&!verify(e.w*e.h-1))return
    config=JSON.parse(world.getDynamicProperty(e.id))
   }
+  e.centerSteps=config.centerSteps
   e.hidden=!!config.hidden
   if(config.enabled!==false&&config.follow)config=boardNotice(e,config)
   if(config.enabled===false){
@@ -1734,6 +1737,20 @@ function validatePanel(p,anchor,r,old,cfg){
 }
 
 
+function calibratePanel(p,b){
+ const {f,r,old,cfg,button}=boardForm(p,b,'文字居中微调')
+ f.label('当前屏幕 '+r.w+' × '+r.h+'。正对屏幕查看，先确认两端属于同一块屏幕。')
+ f.label('调整整屏文字和翻页。横滚、分区和图标位置不变。')
+ const steps=Array.from({length:41},(_,i)=>i-20)
+ const selected=dropdown(f,'水平微调（占屏宽）',steps.map(n=>n?(n<0?'向左 ':'向右 ')+Math.abs(n)/4+'%':'默认居中'),20+(cfg.centerSteps||0))
+ button('应用微调',()=>{
+  const centerSteps=steps[selected()]
+  vmSave(r,old,{...cfg,centerSteps:centerSteps||undefined})
+  p.sendMessage(centerSteps?'已向'+(centerSteps>0?'右':'左')+'调整 '+Math.abs(centerSteps)/4+'%。':'已恢复默认居中。')
+ })
+ button('返回',()=>nextForm(p,()=>vmPanel(p,b)))
+ return f.show()
+}
 async function vmPanel(p,b){
  const {r,old}=vmScan(b,true)
  const cfg=old?JSON.parse(world.getDynamicProperty(old.id)):{}
@@ -1759,6 +1776,7 @@ async function vmPanel(p,b){
  refresh()
  const select=(name,v,items,visible)=>f.dropdown(name,v,items.map((label,value)=>({label,value})),visible?{visible}:{})
  if(cfg.guide?.enabled)f.label('智能模板已启用。保存普通整屏会暂停智能模板，保留列表。')
+ if(old)button('文字居中微调',()=>nextForm(p,()=>calibratePanel(p,b)))
  button('手动扩展与模型',()=>nextForm(p,()=>panelSize(p,b)))
  button('智能模板与轮播',()=>nextForm(p,()=>guideMenu(p,b)))
  button('设置道路路况',()=>nextForm(p,()=>roadMenu(p,b)))
@@ -1835,7 +1853,7 @@ async function vmPanel(p,b){
   const styles=readStyles()
   const target=one?vmScan(b,false,true).r:r
   if(one&&old)vmRemove(old,b.location)
-  vmSave(target,one?undefined:old,{hidden:cfg.hidden,styles,guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
+  vmSave(target,one?undefined:old,{centerSteps:one?undefined:cfg.centerSteps,hidden:cfg.hidden,styles,guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
   p.sendMessage('已保存 '+target.w+' × '+target.h+' 情报板。'+(signal&&!cfg.follow?'请在控制箱的情报板联动中点选此屏。':''))
  }
  button('保存整屏',()=>saveBoard())
