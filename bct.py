@@ -120,7 +120,7 @@ def brand(root):
     face('its_camera',0,'west',(26,58,4,4))
     for k in ('its_radar','its_flash','its_rsu'):
         face(k,0,'east',(43,52,9,12))
-    for i in range(13):
+    for i in [*range(13),14]:
         k='vms'+str(i);im=load(k)
         im.paste(1,(0,12,12,16))
         for j,row in enumerate(['010110','111001','010110','001111']):

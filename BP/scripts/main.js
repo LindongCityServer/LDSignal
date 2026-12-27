@@ -492,13 +492,14 @@ function laneIcon(e,a,offset,span){
  if(a===1){
   const [x,z]=normals[e.face],scale=span*3.18
   addSignRow(e.d,e,e.face,x,z,.35,e.y+.5+.096*scale,scale,'§c§lX',false,offset)
- }else if(a===7)addLimit(e,null,offset,span)
+ }else if(a===8)boardGlyph(e,'§c\uecb5',offset,0,size/4)
+ else if(a===7)addLimit(e,null,offset,span)
  else if(a===4||a===5){
   const [x,z]=normals[e.face],scale=span*(a===4?3.25:1.36)
   addSignRow(e.d,e,e.face,x,z,.35,e.y+.5+.096*scale,scale,a===4?'§e§l↓':'§f§lBUS',false,offset)
  }else if(a!==6)boardGlyph(e,['\ueadc','','\ueadd','\ueade'][a],offset,0,size)
 }
-const laneTint=[3,1,3,3,2,4,0,1]
+const laneTint=[3,1,3,3,2,4,0,1,0]
 function tintBands(e,vertical,pick){
  const n=vertical?e.h:e.w
  let band=''
@@ -1455,7 +1456,7 @@ function vmScan(b,editing=false,single=false){
 // A changed target supersedes the pending colour without allocating per tile.
 const vmJobs=new Set()
 function vmLight(e,lit){
- const value=e.hidden?13:lit?e.hue+(e.night?6:0):0
+ const value=e.hidden?13:lit?(e.hue===14?14:e.hue+(e.night?6:0)):0
  if(e.target===value&&(e.hidden||e.lastTint===e.tint))return
  e.lastTint=e.tint;e.target=value
  if(!vmJobs.has(e))e.lightIndex=0
@@ -1562,10 +1563,46 @@ function fullPlan(pages,mode,speed,hold,loop,cols){
  const width=mode?cols:Math.max(...chunks.map(c=>c.length))
  return {mode,parts,height:1,width,period,hold:hold*20,loop,count:parts.reduce((n,p)=>n+p.count,0)}
 }
+function plateLayout(cfg){
+ if(Array.isArray(cfg.plateLanes)&&cfg.plateLanes.length)return cfg.plateLanes.slice(0,8).map(a=>Number.isInteger(a)&&a>=0&&a<17?a:1)
+ if(cfg.art===17)return [0,1,1,2]
+ if(cfg.art===18)return [0,3,1,1,2]
+ return [Number.isInteger(cfg.art)&&cfg.art>=0&&cfg.art<17?cfg.art:1]
+}
+// A block belongs to the lane containing its centre. Ties go to the right.
+function laneEdges(width,count){
+ return Array.from({length:count+1},(_,i)=>width<count?i*width/count:Math.ceil(i*width/count-.5))
+}
+function drawLanes(e,cfg){
+ const ids=plateLayout(cfg),n=ids.length,w=e.w/n,edges=laneEdges(e.w,n)
+ const color=Number.isInteger(cfg.plateColor)&&vmColors[cfg.plateColor]?cfg.plateColor:3
+ e.hue=14;e.tint=undefined;e.text=[]
+ e.panelView={face:e.face,depth:.35,range:Infinity,parts:e.text}
+ screens.set(e,e.d)
+ // EA uses 32px glyphs. EC uses 128px glyphs at the same debug font pixel pitch.
+ const laneScale=ledScale*32/128
+ const draw=(code,x,size)=>boardGlyph(e,vmColors[color]+String.fromCharCode(code),x,0,size*laneScale)
+ // Independent lane centres. Match the nearest ink aspect to the lane viewport.
+ const width=.74*(e.w>=n?Math.floor(w):w),height=.84*e.h,ratio=width/height
+ const aspects=[.2,.28,.4,.56,.8,1.12,1.6,2.24,3.2,4.48]
+ let k=0
+ while(k+1<aspects.length&&ratio*ratio>aspects[k]*aspects[k+1])k++
+ for(const [j,id] of ids.entries()){
+  const r=aspects[k]*(id===1?.65:1)
+  const span=Math.min(width/Math.min(1,r),height*Math.max(1,r))
+  draw(0xec00+10*id+k,(edges[j]+edges[j+1]-e.w)/2,span)
+ }
+ // Adjacent lanes share one dashed separator. Outer strokes sit inside the screen.
+ const h=Math.min(.88*e.h,8*w)
+ const stroke=Math.max(1,Math.min(11,Math.round(6*w/h)))
+ for(let j=0;j<=n;j++)draw(0xeca9+stroke,edges[j]-e.w/2+(j===0?.065:j===n?-.065:0)*w,h)
+ setAudience(e.d,e,e.panelView)
+}
 function vmRender(e,cfg){
+ if(cfg.style===8)return drawLanes(e,cfg)
  const combined=cfg.style===6&&e.w>=3*e.h&&cfg.rows[0]
  const reserved=combined?1.14*e.h:0
- if(cfg.style===6)cfg=combined?{...cfg,style:0,mode:1,full:false,pages:undefined,rows:[cfg.rows[0]]}:{...cfg,style:3}
+ if(cfg.style===6)cfg=combined?{...cfg,style:0,mode:cfg.fixed?0:1,full:false,pages:undefined,rows:[cfg.rows[0]]}:{...cfg,style:3}
  const {mode=0,color=0,speed=1,hold=0,loop=true,style=0}=cfg
  const rich=!style&&cfg.styles?.length?styledRows([cfg.rows,...(cfg.pages??[])],cfg.styles):undefined
  if(rich)cfg={...cfg,rows:rich.pages[0],pages:cfg.pages?rich.pages.slice(1):undefined}
@@ -1581,6 +1618,7 @@ function vmRender(e,cfg){
  e.tint=undefined
  e.hue=style?([2,3,1,1,3,3,2,1][style]??2):color+1
  const tint=vmColors[e.hue-1]
+ if(style===9)tintBands(e,false,()=>0)
  if(combined)tintBands(e,false,u=>u*e.w<reserved?1:e.hue)
  const longest=plan?plan.width??cols:Math.max(1,...lines.map(s=>Array.from(s).length))
  // Reserve symmetric room for the requested displacement, in local face coordinates.
@@ -1598,8 +1636,8 @@ function vmRender(e,cfg){
   fit+=extra
  }
  const cap=(lines.length===1?3.05:1.49)*e.h
- const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/longest):Math.min(cap,3.45*(e.w-2*Math.abs(dx))/fit)
- const anchor=banner?scale:Math.min(cap,3.45*e.w/longest)
+ const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/longest):Math.min(cap,3.45*Math.max(.1,e.w-reserved-2*Math.abs(dx))/fit)
+ const anchor=banner?scale:Math.min(cap,3.45*(e.w-reserved)/longest)
  const [x,z]=normals[e.face],depth=.334
  e.text=[]
  e.panelView={face:e.face,depth,range:Infinity,parts:e.text}
@@ -1611,7 +1649,7 @@ function vmRender(e,cfg){
   addSignRow(e.d,e,e.face,x,z,depth,y,size,tint+((rich?rich.paint(line,tint):line)||' '),false,reserved/2+dx+.012*(anchor-size))
  }
  if(combined||style===3)addLimit(e,String(cfg.limit),combined?(reserved-e.w)/2:0)
- else if(style)laneIcon(e,[0,0,1,0,2,3,0,7][style],0,Math.min(e.w,e.h))
+ else if(style)laneIcon(e,[0,0,1,0,2,3,0,7,0,8][style],0,Math.min(e.w,e.h))
  setAudience(e.d,e,e.panelView)
 }
 function vmWake(e,config,level){
@@ -1773,11 +1811,42 @@ function calibratePanel(p,b){
  button('返回',()=>nextForm(p,()=>vmPanel(p,b)))
  return f.show()
 }
+const panelCopies=new Map()
+function pastePanel(raw,cfg,r){
+ const next=JSON.parse(raw)
+ if((next.style===6||next.guide?.items?.some(s=>s.type===12))&&r.w<3*r.h)throw Error('限速组合需要宽高比至少 3∶1。')
+ for(const key of ['follow','hidden','lock','centerSteps'])next[key]=cfg[key]
+ if(JSON.stringify(next).length>10000)throw Error('内容过长，请精简模板。')
+ return next
+}
+function plateFields(f,cfg,plate,variable){
+ const initial=plateLayout(cfg)
+ const count=dropdown(f,'国标车道数',Array.from({length:8},(_,i)=>(i+1)+' 车道'),initial.length-1,plate)
+ const ink=dropdown(f,'车道图案颜色',['红','黄','绿','白','青','橙'],cfg.plateColor??3,plate)
+ f.label('面对屏幕，从左到右设置。宽度均分，图案按每道宽高适配。',{visible:plate})
+ const overrides=[]
+ const picks=Array.from({length:8},(_,i)=>{
+  const visible=new ObservableBoolean(false)
+  const update=()=>visible.setData(plate.getData()&&i<=count.source.getData())
+  count.source.subscribe(update);plate.subscribe(update);update()
+  const normal=dropdown(f,'第 '+(i+1)+' 车道',plateNames.slice(0,17),initial[i]??1,visible)
+  if(variable){
+   const alt=new ObservableBoolean(false)
+   const sync=()=>alt.setData(variable.getData()&&visible.getData())
+   variable.subscribe(sync);visible.subscribe(sync);sync()
+   overrides.push(dropdown(f,'时段内 · 第 '+(i+1)+' 车道',['同常规',...plateNames.slice(0,17)],(cfg.overrides?.[i]??-1)+1,alt))
+  }
+  return normal
+ })
+ return ()=>({plateLanes:picks.slice(0,count()+1).map(read=>read()),plateColor:ink(),overrides:variable?.getData()?overrides.slice(0,count()+1).map(read=>read()-1):undefined})
+}
 async function vmPanel(p,b){
  const {r,old}=vmScan(b,true)
- const cfg=old?JSON.parse(world.getDynamicProperty(old.id)):{}
+ const original=old?world.getDynamicProperty(old.id):undefined
+ const cfg=original?JSON.parse(original):{}
  const f=new CustomForm(p,'电子情报板 · '+r.w+' × '+r.h)
  const flag=v=>new ObservableBoolean(v,{clientWritable:true})
+ const plate=new ObservableBoolean(cfg.style===8)
  const choice=new ObservableNumber(cfg.style??0,{clientWritable:true})
  const style=()=>choice.getData()
  const multi=flag(!!cfg.pages),sync=flag(!!cfg.signal),full=flag(!!cfg.full)
@@ -1786,6 +1855,7 @@ async function vmPanel(p,b){
  const motion=new ObservableNumber(cfg.mode??0,{clientWritable:true})
  const mode=()=>motion.getData()
  function refresh(){
+  plate.setData(style()===8)
   text.setData(style()===0)
   combined.setData(style()===6)
   colored.setData(style()===0||style()===6)
@@ -1797,7 +1867,26 @@ async function vmPanel(p,b){
  for(const state of [choice,multi,sync,motion,full])state.subscribe(refresh)
  refresh()
  const select=(name,v,items,visible)=>f.dropdown(name,v,items.map((label,value)=>({label,value})),visible?{visible}:{})
- if(cfg.guide?.enabled)f.label('智能模板已启用。保存普通整屏会暂停智能模板，保留列表。')
+ function saveLock(value){
+  if(!old)throw Error('先保存整屏，再锁定尺寸。')
+  world.setDynamicProperty(old.id,JSON.stringify({...cfg,lock:value}))
+  p.sendMessage(value?'已锁定整屏尺寸，保留原内容。':'已解除尺寸锁定，保留原内容。')
+ }
+ if(old)button(cfg.lock?'解锁整屏尺寸':'锁定整屏尺寸',()=>saveLock(!cfg.lock))
+ if(cfg.guide?.enabled)f.label('智能模板正在显示。保存整屏保留模板，要改用普通内容请点「切换到普通整屏」。')
+ if(old)button('复制已保存内容',()=>{
+  panelCopies.set(p.id,world.getDynamicProperty(old.id))
+  p.sendMessage('已复制。打开另一块屏即可粘贴，离线后清空。')
+ })
+ const clip=panelCopies.get(p.id)
+ if(clip){
+  f.label('粘贴保留本屏尺寸、模型、居中微调和控制箱绑定。')
+  button(old?'粘贴并覆盖本屏内容':'粘贴到此屏',()=>{
+   if(panelCopies.get(p.id)!==clip)throw Error('剪贴板已变化，请重新打开。')
+   vmSave(r,old,pastePanel(clip,cfg,r))
+   p.sendMessage('已粘贴，可继续粘贴到其他屏。')
+  })
+ }
  if(old)button('文字居中微调',()=>nextForm(p,()=>calibratePanel(p,b)))
  button('手动扩展与模型',()=>nextForm(p,()=>panelSize(p,b)))
  button('智能模板与轮播',()=>nextForm(p,()=>guideMenu(p,b)))
@@ -1805,7 +1894,8 @@ async function vmPanel(p,b){
  if(cfg.follow)f.label('联动控制箱　'+(readTool(toolboxKey(cfg.follow.id)).name||'')+' '+cfg.follow.id)
  button(cfg.follow?'更换控制箱':'连接控制箱',()=>nextForm(p,()=>chooseBoardBox(p,b)))
  if(cfg.follow)button('解除控制箱联动',()=>vmSave(r,old,{...cfg,follow:undefined}))
- select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道','左侧限速＋右侧滚动提示','禁止驶入（红底白横杠）'])
+ select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道','左侧限速＋右侧提示','禁止驶入（红底白横杠）','国标车道指示牌','禁止驶入（黑底红圈红横杠）'])
+ const readPlate=plateFields(f,cfg,plate)
  const input=(name,initial,visible)=>{
   const v=new ObservableString(initial,{clientWritable:true})
   f.textField(name,v,{visible})
@@ -1814,7 +1904,8 @@ async function vmPanel(p,b){
   return read
  }
  f.label('每行最多 128 字。只填一行时自动居中。',{visible:text})
- f.label('上行用作右侧滚动提示。屏宽至少为高度的 3 倍。',{visible:combined})
+ const fixed=flag(!!cfg.fixed)
+ f.label('上行用作右侧提示。屏宽至少为高度的 3 倍。',{visible:combined})
  const top=input('上行',cfg.rows?.[0]??'',colored),bottom=input('下行',cfg.rows?.[1]??'',text)
  const preview=new ObservableString('')
  function updatePreview(){
@@ -1853,32 +1944,39 @@ async function vmPanel(p,b){
     const current=r.d.getBlock(b.location)
     if(current?.typeId!==vmType)throw Error('屏块已移除。')
     const now=vmScan(current,true)
-    if(now.r.id!==r.id||now.old!==old)throw Error('屏幕已变更，请重新打开。')
+    if(now.r.id!==r.id||now.old!==old||old&&world.getDynamicProperty(old.id)!==original)throw Error('屏幕已变更，请重新打开。')
     fn();f.close()
    }catch(err){p.sendMessage(String(err))}
   })
  }
  const readStyles=textStyles(f,colored,cfg.styles,()=>style()===6?[top()]:[top(),bottom(),...(multi.getData()?pages.flat().map(get=>get()):[])],color,[top.source,bottom.source,color.source,multi,choice,...pages.flat().map(get=>get.source)])
- function saveBoard(one=false){
-  if(!Number.isInteger(style())||style()<0||style()>7||!Number.isInteger(mode())||mode()<0||mode()>6)throw Error('请重新选择显示内容和播放方式。')
+ f.toggle('固定显示右侧提示（不滚动）',fixed,{visible:combined})
+ function saveBoard(one=false,ordinary=false){
+  if(!one&&!ordinary&&cfg.guide?.enabled){
+   if(enabled.getData()===(cfg.enabled!==false))return saveLock(lock.getData())
+   vmSave(r,old,{...cfg,lock:lock.getData(),enabled:enabled.getData()})
+   return
+  }
+  if(!Number.isInteger(style())||style()<0||style()>9||!Number.isInteger(mode())||mode()<0||mode()>6)throw Error('请重新选择显示内容和播放方式。')
   const rows=style()===6?[hint(),'']:[top(),bottom()]
   if(style()===6&&(!hint()||one||r.w<3*r.h))throw Error('请填写提示，并选择宽度至少为高度 3 倍的整屏。')
   const extra=multi.getData()?pages.map(pair=>pair.map(get=>get())):undefined
-  const signal=sync.getData()?{group:group(),texts:signals.map(get=>get())}:undefined
+  const signal=style()!==8&&sync.getData()?{group:group(),texts:signals.map(get=>get())}:undefined
   if([...rows,...(extra?.flat()??[]),...(signal?.texts??[])].some(s=>Array.from(s).length>128||/[§\x00-\x1f]/.test(s)))throw Error('每行最多 128 字，请勿输入格式符或控制符。')
   if((style()===3||style()===6)&&!/^[1-9]\d?$|^1\d\d$/.test(limit()))throw Error('限速请填 1–199 的整数。')
   if(!style()&&!signal&&!extra?.flat().some(Boolean)&&!rows.some(Boolean)){
    if(one)throw Error('请先填写单格内容。')
-   if(old)vmForget(old)
-   return
+   if(old&&!ordinary&&lock.getData()!==!!cfg.lock)return saveLock(lock.getData())
+   throw Error('请先填写内容。原屏幕已保留，删除请点「清空整屏」。')
   }
   const styles=readStyles()
   const target=one?vmScan(b,false,true).r:r
   if(one&&old)vmRemove(old,b.location)
-  vmSave(target,one?undefined:old,{centerSteps:one?undefined:cfg.centerSteps,hidden:cfg.hidden,styles,guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
+  vmSave(target,one?undefined:old,{centerSteps:one?undefined:cfg.centerSteps,hidden:cfg.hidden,styles,guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),art:cfg.art,...(style()===8?readPlate():{plateLanes:cfg.plateLanes,plateColor:cfg.plateColor}),fixed:fixed.getData(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
   p.sendMessage('已保存 '+target.w+' × '+target.h+' 情报板。'+(signal&&!cfg.follow?'请在控制箱的情报板联动中点选此屏。':''))
  }
  button('保存整屏',()=>saveBoard())
+ if(cfg.guide?.enabled)button('切换到普通整屏',()=>saveBoard(false,true))
  if(r.w*r.h>1){
   if(old)f.label('单独设置此格后，原内容保留在剩余的最大矩形。')
   button('只设置点击的这一格',()=>saveBoard(true))
@@ -2038,7 +2136,7 @@ world.afterEvents.playerBreakBlock.subscribe(({block:b,brokenBlockPermutation:ol
   }
 })
 world.afterEvents.playerLeave.subscribe(e=>{
-  timingCopies.delete(e.playerId);waveStarts.delete(e.playerId)
+  panelCopies.delete(e.playerId);timingCopies.delete(e.playerId);waveStarts.delete(e.playerId)
   binding.delete(e.playerId);openForms.delete(e.playerId);clicks.delete(e.playerId)
   system.run(()=>{if(!world.getAllPlayers().length)halt()})
 })
@@ -3153,7 +3251,7 @@ function subscribeGuide(e,g){
 }
 function watchGuide(e,g){
  attachSources(e,g)
- if(g.auto||g.event||g.items[e.slot].type===7)clockBoards.add(e)
+ if(g.auto||g.event||g.items[e.slot].type===7||g.items[e.slot].type===15)clockBoards.add(e)
 }
 function attachSources(e,g){
  const item=g.items[e.slot]
@@ -3190,8 +3288,9 @@ function boardTasks(){
   if(g.event&&g.end&&g.end<=Date.now()){
    g.event=0
    guideQueue.add(e)
-   if(!g.auto&&g.items[e.slot].type!==7)clockBoards.delete(e)
+   if(!g.auto&&g.items[e.slot].type!==7&&g.items[e.slot].type!==15)clockBoards.delete(e)
   }else if(g.event||g.items[e.slot].type===7)guideQueue.add(e)
+  else if(g.items[e.slot].type===15&&e.plateMinute!==Math.floor(Date.now()/60000))guideQueue.add(e)
  }
  let budget=16
  for(const e of guideQueue){
@@ -3223,6 +3322,12 @@ function guideState(e){
  if(g.weather||s.type===8){
   const w=world.getDynamicProperty(weatherKey(e.d.id))
   if(w==='Rain'||w==='Thunder'||w===1||w===2)return {type:13,limit:g.rain,msg:w==='Thunder'||w===2?'雷暴预警　谨慎驾驶':'雨天路滑　保持车距'}
+ }
+ if(s.type===15){
+  e.plateMinute=Math.floor(Date.now()/60000)
+  const {minute,day}=guideClock({real:true})
+  if(!timeOn(s.ranges,minute,day,s.weekdays))return s
+  return {type:14,plateColor:s.plateColor,plateLanes:s.plateLanes.map((a,j)=>s.overrides[j]>=0?s.overrides[j]:a)}
  }
  if(s.type===2)return {type:2,roads:s.roads,aspects:routeAspects(e,linked)}
  if(s.type===9)return {...s,parts:s.parts.map(p=>signalPart(p,linked,s.group))}
@@ -3276,11 +3381,12 @@ function renderGuide(e,s){
   addSignRow(e.d,e,e.face,x,z,.334,e.y+.5+cy*h+.096*scale,scale,color+(str||' '),false,cx*w+dx)
  }
  if(s.type===0){
-  const n=s.lanes.length
-  tintBands(e,false,u=>laneTint[s.lanes[Math.floor(u*n)]])
+  const n=s.lanes.length,edges=laneEdges(w,n)
+  tintBands(e,false,u=>laneTint[s.lanes[edges.findIndex(edge=>edge>u*w)-1]])
   s.lanes.forEach((a,i)=>{
    const shift=(s.offsets?.[i]??0)/100
-   laneIcon(e,a,((i+.5+shift)/n-.5)*w,Math.min(w*(1-2*Math.abs(shift))/n,h))
+   const span=edges[i+1]-edges[i]
+   laneIcon(e,a,edges[i]+(.5+shift)*span-w/2,Math.min(span*(1-2*Math.abs(shift)),h))
   })
   if(!e.text.length)label('')
  }else if(s.type===1||s.type===3){
@@ -3429,7 +3535,8 @@ function updateGuide(e){
   writeRow(e.text[0],vmColors[e.hue-1]+s.msg)
  }else{
   clearText(e)
-  if(s.type>=10&&s.type<=12)vmRender(e,{styles:s.styles,rows:[s.msg,s.bottom],mode:s.type===11?5:s.motion,style:s.type===12?6:0,limit:String(s.limit),color:s.color,full:s.type===11,speed:s.speed})
+  if(s.type===14||s.type===15)drawLanes(e,s)
+  else if(s.type>=10&&s.type<=12)vmRender(e,{styles:s.styles,rows:[s.msg,s.bottom],mode:s.type===11?5:s.motion,fixed:s.fixed,style:s.type===12?6:0,limit:String(s.limit),color:s.color,full:s.type===11,speed:s.speed})
   else renderGuide(e,s)
  }
  e.guideType=s.type;e.guideMsg=s.msg;e.guideSlot=e.slot;e.guideKey=key
@@ -3543,6 +3650,11 @@ function slotMenu(p,b,g,i){
   type.subscribe(()=>v.setData(ids.includes(type.getData())))
   return v
  }
+ const variable=show(15)
+ f.label('按北京时间切换。时段外显示常规车道，跨午夜按开始日计算。',{visible:variable})
+ const periods=input('生效时段（最多 4 段，逗号分隔）',s.type===15?s.times:'07:00-09:00,17:00-19:00',variable)
+ const weekdaysOnly=flag('仅周一至周五',s.type===15&&s.weekdays,variable)
+ const readPlate=plateFields(f,s.type===14||s.type===15?s:cfg,show(14,15),variable)
  const lanes=show(0),roads=show(1,3,4),custom=show(9)
  const count=dropdown(f,'车道数',Array.from({length:8},(_,j)=>String(j+1)),(s.lanes?.length??4)-1,lanes)
  function visible(parent,src,test){
@@ -3571,6 +3683,7 @@ function slotMenu(p,b,g,i){
  const limit=number('常规限速',s.limit??60,1,199,show(8,12,13))
  const msg=input('文字或行动提示',s.msg??'',show(8,10,11,12,13)),bottom=input('第二行',s.bottom??'',show(11))
  const color=dropdown(f,'文字颜色',['红','黄','绿','白','青','橙'],s.color??1,show(10,11,12))
+ const fixed=flag('固定显示右侧提示（不滚动）',s.fixed,show(12))
  const motion=dropdown(f,'播放方式',['固定','向左','向右','向上','向下','翻页','闪烁'],s.motion??0,show(10))
  const speed=dropdown(f,'速度',['慢','正常','快'],s.speed??1,show(10,11,12))
  const vertical=flag('上下分区，关闭时左右分区',s.vertical,custom)
@@ -3637,12 +3750,18 @@ function slotMenu(p,b,g,i){
    if(!v.parts.length)throw Error('请填写分区。')
    v.roads=v.parts.filter(z=>z.source===2).map(z=>z.msg)
   }
-  if(t===8||t>=10){
+  if(t===14||t===15)Object.assign(v,readPlate())
+  if(t===15){
+   v.times=periods();v.ranges=timeRanges(v.times);v.weekdays=weekdaysOnly.getData()
+   if(!v.ranges.length)throw Error('请填写生效时段，例如 07:00-09:00。')
+   if(!v.overrides.some((a,j)=>a>=0&&a!==v.plateLanes[j]))throw Error('请至少为一条车道选择不同的时段内方向。')
+  }
+  if(t===8||t>=10&&t<=13){
    v.msg=cleanLabel(msg(),128)
    if(!v.msg&&t!==8)throw Error('请输入提示文字。')
    v.bottom=t===11?cleanLabel(bottom(),128):''
    if([8,12,13].includes(t))v.limit=limit()
-   v.motion=motion();v.color=color();v.speed=speed();v.styles=readStyles()
+   v.fixed=fixed.getData();v.motion=motion();v.color=color();v.speed=speed();v.styles=readStyles()
   }
   g.items[i]=v
   if(move){
@@ -3719,3 +3838,5 @@ function textStyles(f,visible,initial,inputs,base,watch=[]){
  update()
  return read
 }
+
+const plateNames=["左转", "直行", "右转", "直行＋左转", "直行＋右转", "掉头", "掉头＋左转", "公交车道", "公交 · 斜向", "公交 · 无字", "公交 · 无字斜向", "非机动车道", "非机动车 · 斜向", "有轨电车道", "多乘员 3+", "快速公交", "快速公交 · 斜向", "四车道组合", "五车道组合"]

@@ -14,14 +14,15 @@ def vms(root,put,blocks,names,perms,terrain):
         name='ld_vms'+str(state)
         return {'*':dict(texture=name,render_method='opaque',face_dimming=False,ambient_occlusion=0.0)}
     rules=perms.copy()
-    for state in range(13):
+    for state in [*range(13),14]:
         name='ld_vms'+str(state)
         base=prefix+name
         terrain['texture_data'][name]=dict(textures=base)
         im=Image.new('P',(16,16),0)
-        level=1 if state<=6 else 2
+        level=1 if state<=6 or state==14 else 2
         color=colors[(state-1)%6]
         shade=bytes(4+int(c*(.075 if level==1 else .17)) for c in color) if state else bytes([3,4,4])
+        if state==14:shade=bytes((15,73,157))
         im.putpalette(shade+bytes.fromhex('10121386939e030404'))
         im.paste(1,(12,0,16,8))
         im.paste(2,(12,8,16,16))
@@ -51,7 +52,7 @@ def vms(root,put,blocks,names,perms,terrain):
     panel['bones'].append(dict(name='pin',cubes=[post]))
     put('RP/models/blocks/vms.geo.json',{'format_version':'1.21.0','minecraft:geometry':[panel,model(geo+'_icon',[icon])]})
     desc=dict(identifier=ident,menu_category=dict(category='construction',group='lds:signals'),traits={'minecraft:placement_direction':dict(enabled_states=['minecraft:cardinal_direction'],y_rotation_offset=180)})
-    desc['states']={'lds:glow':list(range(14)),'lds:pin':[False,True]}
+    desc['states']={'lds:glow':list(range(15)),'lds:pin':[False,True]}
     mat=material(0)
     box=dict(origin=[-8,0,5.5],size=[16,16,2.5])
     comp={'minecraft:geometry':dict(identifier=geo,bone_visibility={'body':"q.block_state('lds:glow') != 13",'pin':"q.block_state('lds:glow') != 13 && q.block_state('lds:pin')"}),'minecraft:material_instances':mat,'minecraft:selection_box':box,'minecraft:collision_box':False,'minecraft:light_dampening':0,

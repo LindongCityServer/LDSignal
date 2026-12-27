@@ -154,26 +154,27 @@ for(const id of catalog.groups[0].items){
   assert.deepEqual(model.bones[0].cubes[0].size,[16,16,2])
   assert.deepEqual(model.bones[0].cubes[0].origin,[-8,0,6])
   assert(!block.components['minecraft:tick'])
-  assert.deepEqual(block.description.states['lds:glow'],Array.from({length:14},(_,i)=>i))
+  assert.deepEqual(block.description.states['lds:glow'],Array.from({length:15},(_,i)=>i))
   assert.equal(block.components['minecraft:geometry'].bone_visibility.body,"q.block_state('lds:glow') != 13")
   const colors=[]
-  for(let i=0;i<=12;i++){
+  for(const i of [...Array(13).keys(),14]){
    for(const [face,turn] of Object.entries({north:0,west:90,south:180,east:-90})){
     const rules=block.permutations.filter(r=>Function('q','return '+r.condition)({block_state:k=>k==='lds:glow'?i:face}))
     const c=Object.assign({},block.components,...rules.map(r=>r.components))
     assert.equal(c['minecraft:transformation']?.rotation[1]??0,turn)
     assert.equal(c['minecraft:material_instances']['*'].texture,'ld_vms'+i)
-    assert.equal(c['minecraft:light_emission']??0,i>6?5:i?2:0)
+    assert.equal(c['minecraft:light_emission']??0,i>6&&i!==14?5:i?2:0)
    }
    const png=fs.readFileSync('RP/textures/blocks/ld_vms'+i+'.png')
    assert.equal(png[24],2);assert.equal(png[25],3)
    const offset=png.indexOf('PLTE')+4
    const rgb=Array.from(png.slice(offset,offset+3))
-   if(i>6)assert(rgb.every((n,k)=>n>colors[i-6][k]))
+   if(i===14)assert.deepEqual(rgb,[15,73,157])
+   else if(i>6)assert(rgb.every((n,k)=>n>colors[i-6][k]))
    colors.push(rgb)
   }
-  assert.equal(new Set(colors.map(c=>c.join(','))).size,13)
-  console.log('VMS: 52 glow/orientation combinations, 2-bit indexed textures and night brightness passed')
+  assert.equal(new Set(colors.map(c=>c.join(','))).size,14)
+  console.log('VMS: 56 glow/orientation combinations, 2-bit indexed textures and night brightness passed')
   continue
  }
  if(its.includes(id)){

@@ -11,7 +11,7 @@ assert source.mode=='P'
 mer=Image.open(rp/(path+'_mer.png'))
 atlas=json.loads((rp/'textures/terrain_texture.json').read_bytes())
 atlas['texture_data']={k:atlas['texture_data'][k] for k in ('ld_signal','ld_rail','ld_column','ld_its_on',*['ld_strip'+str(i) for i in range(4)])}
-vms=['ld_vms'+str(i) for i in range(1,13)]
+vms=['ld_vms'+str(i) for i in [*range(1,13),14]]
 atlas['texture_data'].update({name:dict(textures='textures/blocks/'+name) for name in vms})
 texture=json.loads((rp/(path+'.texture_set.json')).read_bytes())
 def png(im):

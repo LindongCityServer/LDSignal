@@ -7,11 +7,11 @@ const event=k=>({subscribe(fn){events[k]=fn}})
 const d={id:'minecraft:overworld',getBlock(p){return blocks.get(p.x)}}
 const player={id:'p',dimension:d,isValid:true,location:{x:0,y:0,z:0},hasTag:()=>true,sendMessage(){}}
 const world={getTimeOfDay:()=>6000,afterEvents:{playerSpawn:event('spawn'),playerPlaceBlock:event('place'),worldLoad:event('load'),playerLeave:event('leave'),playerBreakBlock:event('break')},
-beforeEvents:{playerInteractWithBlock:event('click')},getAbsoluteTime:()=>t,getAllPlayers:()=>near?[player]:[],
+beforeEvents:{playerInteractWithEntity:event('entity'),playerInteractWithBlock:event('click')},getAbsoluteTime:()=>t,getAllPlayers:()=>near?[player]:[],
 getDynamicPropertyIds:()=>[...records.keys()],getDimension:()=>d,getDynamicProperty:k=>records.get(k),setDynamicProperty:(k,v)=>v===undefined?records.delete(k):records.set(k,v)}
 const system={beforeEvents:{startup:event("startup")},currentTick:0,clearRun:n=>delete timers[n],run:f=>f(),runInterval:(f,n)=>{timers[n]=f;return n}}
 const formLabels=[]
-class CustomForm {constructor(){formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options,o){v.title=k;v.visible=o?.visible;fields.push(v)} textField(k,v,o){v.title=k;v.visible=o?.visible;fields.push(v)} toggle(k,v,o){v.title=k;v.visible=o?.visible;fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
+class CustomForm {constructor(){formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options,o){v.title=k;v.visible=o?.visible;if(k==='国标车道数'||k==='车道图案颜色'||/^第 \d 车道$/.test(k)&&options.length===17)fields[k]=v;else fields.push(v)} textField(k,v,o){v.title=k;v.visible=o?.visible;fields.push(v)} toggle(k,v,o){v.title=k;v.visible=o?.visible;fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
 class ObservableString {
  constructor(v){this.value=v}
  get v(){return this.value}
@@ -926,7 +926,26 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  await edit(end);fields[0].v=6;fields[1].v=msg;action('保存整屏')
  assert.equal(shapes.size,4);assert.equal(lines()[3],'§0120')
  assert([...shapes][1].p.x<[...shapes][0].p.x)
+ await edit(end);fields.find(v=>v.title.startsWith('固定显示右侧')).v=true;action('保存整屏')
+ assert.equal(lines()[0],'§'+lines()[0][1]+msg)
+ await edit(end);action('复制已保存内容')
+ await edit(end);action('清空整屏')
+ await edit(end);action('粘贴到此屏')
+ assert(lines()[0].endsWith(msg))
+ await edit(end);assert(fields.find(v=>v.title.startsWith('固定显示右侧')).v)
+ await edit(end);action('粘贴并覆盖本屏内容')
+ assert(lines()[0].endsWith(msg))
  await edit(end);action('清空整屏');assert.equal(records.size+shapes.size,0);all(0)
+ await edit(end);fields[0].setData(8)
+ assert(fields['国标车道数'].visible.v);assert(!fields['第 8 车道'].visible.v)
+ fields['国标车道数'].v=7;assert(fields['第 8 车道'].visible.v)
+ fields['第 1 车道'].v=13;fields['第 8 车道'].v=14;fields['车道图案颜色'].v=2
+ action('保存整屏');assert.equal(shapes.size,17);assert(lines().every(s=>/^§a[\uec00-\uecb4]$/.test(s)))
+ await edit(end);assert.equal(fields['第 1 车道'].v,13);assert.equal(fields['第 8 车道'].v,14);action('复制已保存内容')
+ await edit(end);action('清空整屏');assert.equal(shapes.size,0)
+ await edit(end);action('粘贴到此屏');assert.equal(shapes.size,17)
+ await edit(end);action('清空整屏');assert.equal(shapes.size,0)
+ console.log('PASS VMS plate menu save reopen copy paste cleanup')
  for(let z=100;z<132;z++)for(let y=1;y<=6;y++)add(0,y,z,'east')
  const edge=d.getBlock({x:0,y:5,z:130})
  await edit(edge);fields[1].v='请按规定车道行驶';action('保存整屏')
@@ -1102,6 +1121,40 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  action('确定并回到列表');action('保存并应用')
  for(const name of ['左转','江东快速路','云锦路'])assert(lines().includes('§7§l'+name))
  console.log('PASS optional map names, gaps, reopen, clear and replace')
+ await edit(banner);action('智能模板与轮播');action('1　')
+ fields[2].v=14;fields['国标车道数'].v=7;fields['第 8 车道'].v=14;fields['车道图案颜色'].v=2
+ action('确定并回到列表');action('保存并应用')
+ assert.equal(shapes.size,17);assert(lines().every(x=>x.startsWith('§a')))
+ await edit(banner);action('智能模板与轮播');action('1　')
+ assert.equal(fields[2].v,14);assert.equal(fields['第 8 车道'].v,14)
+ action('确定并回到列表');action('保存并应用')
+ console.log('PASS smart template plate edit apply and reopen')
+ const beforeLock=JSON.parse([...records.values()][0]),priorShapes=[...shapes]
+ await edit(banner);fieldBy('锁定尺寸').v=true;action('保存整屏')
+ assert.deepEqual(JSON.parse([...records.values()][0]),{...beforeLock,lock:true})
+ assert([...shapes].every((shape,i)=>shape===priorShapes[i])&&shapes.size===17)
+ await edit(banner);action('解锁整屏尺寸')
+ assert.deepEqual(JSON.parse([...records.values()][0]),{...beforeLock,lock:false})
+ await edit(banner);action('锁定整屏尺寸')
+ assert.deepEqual(JSON.parse([...records.values()][0]),{...beforeLock,lock:true})
+ await edit(banner);action('智能模板与轮播');action('1　')
+ fields[2].v=15;fields['国标车道数'].v=2
+ fieldBy('时段内 · 第 1').v=2;fields['第 1 车道'].v=0
+ fieldBy('生效时段').v='22:00-02:00,07:00-09:00'
+ fieldBy('仅周一').v=true
+ try{
+  Date.now=()=>Date.UTC(2026,11,25,14,0)
+  action('确定并回到列表');action('保存并应用')
+  assert.equal(shapes.size,7)
+  const art=()=>Math.floor((lines()[0].charCodeAt(2)-0xec00)/10)
+  assert.equal(art(),1)
+  for(const [day,h,m,id] of [[25,17,59,1],[25,18,0,0],[25,23,0,0],[27,23,0,1],[28,1,0,0]]){
+   Date.now=()=>Date.UTC(2026,11,day,h,m)
+   system.currentTick+=20-system.currentTick%20;timers[1]()
+   assert.equal(art(),id)
+  }
+ }finally{Date.now=realNow}
+ console.log('PASS lock preserves template and shapes, variable weekdays, midnight and exact boundaries')
  console.log('PASS zone 3 prefix, hidden controls, reopen, no controller, direction map')
  await edit(banner);action('智能模板与轮播')
  fields[1].v=true
@@ -1190,6 +1243,19 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  assert.equal(records.size,2)
  await edit(solo);assert.equal(fields[7].v,'乙');action('清空整屏')
  await edit(nextTile);action('清空整屏')
+ const lockedFirst=add(263,3),lockedSecond=add(264,3)
+ await edit(lockedFirst);fields[1].v='保留';action('保存整屏')
+ await edit(lockedSecond);action('锁定整屏尺寸')
+ const savedLock=[...records.entries()][0]
+ assert(JSON.parse(savedLock[1]).lock&&savedLock[0].endsWith('263,3,0,2,1,2'))
+ const separate=add(265,3)
+ await edit(lockedSecond);fields[1].v='';action('保存整屏')
+ assert.deepEqual([...records.entries()][0],savedLock)
+ await edit(separate);fields[1].v='独立';action('保存整屏')
+ assert.equal(records.size,2);assert.deepEqual([...records.entries()][0],savedLock)
+ await edit(separate);action('清空整屏')
+ await edit(lockedFirst);action('清空整屏')
+ console.log('PASS locked 2x1, adjacent independent, blank save preserved bytes')
  const leftTile=add(50,3),rightTile=add(51,3)
  await edit(leftTile);fields[1].v='原';action('保存整屏')
  await edit(rightTile);fields[1].v='新';action('只设置点击的这一格')
