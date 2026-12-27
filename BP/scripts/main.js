@@ -3214,8 +3214,16 @@ function renderGuide(e,s){
    const color=vmColors[p.color],pad=p.pad/100
    if(p.source===4){
     const clocks=e.clocks??=[]
-    clocks.push({seconds:p.seconds,color,row:e.text.length})
-    msg=clockText(Date.now(),p.seconds)
+    const ms=Date.now(),day=beijingDay(ms)
+    clocks.push({seconds:p.seconds,date:p.date,weekday:p.weekday,day,color,row:e.text.length})
+    msg=clockText(ms,p.seconds)
+    if(p.date){
+     const x=s.vertical?0:center,y=s.vertical?-center:0
+     label(msg,x,y+.21*height,width,.54*height,color+'§l',p.zoom/100,p.align-1,pad)
+     label(dateText(day,p.weekday),x,y-.285*height,width,.37*height,color,p.zoom/100,p.align-1,pad)
+     start+=fraction
+     continue
+    }
    }
    if(p.play&&p.source===0){
     const cols=Math.max(1,Math.floor(width*w*(1-2*pad)/(height*h*p.zoom/100)))
@@ -3242,6 +3250,12 @@ function renderGuide(e,s){
 // One wall-clock sample per active tick. Only visible signs subscribe.
 const minuteSigns=new Set(),secondSigns=new Set(),dueClocks=new Set()
 let lastMinute=-1,lastSecond=-1
+const beijingDay=ms=>Math.floor((ms+28800000)/86400000)
+function dateText(day,weekday){
+ const d=new Date(day*86400000)
+ const two=n=>String(n).padStart(2,'0')
+ return d.getUTCFullYear()+'年'+two(d.getUTCMonth()+1)+'月'+two(d.getUTCDate())+'日'+(weekday?' 星期'+'日一二三四五六'[d.getUTCDay()]:'')
+}
 function clockText(ms,seconds){
  const t=Math.floor(ms/1000)+8*3600
  const two=n=>String(n%60).padStart(2,'0')
@@ -3252,7 +3266,12 @@ function stopClock(e){
 }
 function refreshClock(e,ms){
  for(const c of e.clocks){
-  const text=e.text[c.row],line=c.color+clockText(ms,c.seconds)
+  const text=e.text[c.row],line=c.color+(c.date?'§l':'')+clockText(ms,c.seconds)
+  if(c.date&&c.day!==beijingDay(ms)){
+   const day=beijingDay(ms)
+   writeRow(e.text[c.row+1],c.color+dateText(day,c.weekday))
+   c.day=day
+  }
   if(rowsByShape.get(text).line!==line)writeRow(text,line)
  }
 }
@@ -3463,6 +3482,8 @@ function slotMenu(p,b,g,i){
   prefix.source.subscribe(draw);direction.source.subscribe(draw);draw()
   f.label(preview,{visible:sig})
   const road=pickRoad(name+'已登记道路',part.source===2?part.msg:'',when(2))
+  const dateOn=flag(name+'显示日期（第二行）',part.date,when(4))
+  const weekdayOn=flag(name+'日期后显示星期',part.weekday,visible(when(4),dateOn,Boolean))
   const secondsOn=flag(name+'显示秒（时:分:秒）',part.seconds,when(4))
   const tint=dropdown(f,name+'颜色',['红','黄','绿','白','青','橙'],part.color??1,visible(custom,source.source,n=>n===0||n===4))
   const play=dropdown(f,name+'播放',['固定','左滚','右滚','翻页'],part.play??0,plain)
@@ -3477,7 +3498,7 @@ function slotMenu(p,b,g,i){
    if(k===3)return null
    const msg=k===4?'':cleanLabel(k===1?prefix():k===2?road():text(),k===2?16:64)
    if(k===2&&!msg)throw Error(name+'请选择已登记道路。')
-   return {source:k,msg,seconds:k===4?secondsOn.getData():undefined,group:k===1?direction():undefined,weight:weight(),color:tint(),align:align(),zoom:zoom(),pad:pad(),play:k?0:play()}
+   return {source:k,msg,date:k===4&&dateOn.getData()||undefined,weekday:k===4&&dateOn.getData()&&weekdayOn.getData()||undefined,seconds:k===4?secondsOn.getData():undefined,group:k===1?direction():undefined,weight:weight(),color:tint(),align:align(),zoom:zoom(),pad:pad(),play:k?0:play()}
   }
  })
  const readStyles=textStyles(f,show(10,11,12),s.styles,()=>type.getData()===11?[msg(),bottom()]:[msg()],color,[type,msg.source,bottom.source,color.source])

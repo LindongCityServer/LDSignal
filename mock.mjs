@@ -997,12 +997,28 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
   assert.equal(screen.text[1],row);assert.equal(screen.animations[0],anim)
   await edit(banner);action('智能模板与轮播');action('1　')
   fieldBy('区域 1 · 显示秒').v=true
+  assert(!fieldBy('区域 1 · 日期后').visible.v)
+  fieldBy('区域 1 · 显示日期').v=true
+  assert(fieldBy('区域 1 · 日期后').visible.v)
+  Date.now=()=>Date.UTC(2026,11,27,11,31,23)
+  action('确定并回到列表');action('保存并应用')
+  assert(lines()[0].endsWith('§l19:31:23'))
+  assert(lines()[1].endsWith('2026年12月27日'))
+  await edit(banner);action('智能模板与轮播');action('1　')
+  fieldBy('区域 1 · 日期后').v=true
   action('确定并回到列表');action('保存并应用')
   assert.equal(api.minuteSigns.size,0);assert.equal(api.secondSigns.size,1)
+  assert(lines()[1].endsWith('2026年12月27日 星期日'))
+  const current=[...api.secondSigns][0],notice=current.text[2]
+  Date.now=()=>Date.UTC(2026,11,31,15,59,59)
+  api.tickClocks();assert(lines()[1].endsWith('2026年12月31日 星期四'))
   Date.now=()=>Date.UTC(2026,11,31,16,0,1)
   api.tickClocks();assert(lines()[0].endsWith('00:00:01'))
   await edit(banner);action('智能模板与轮播');action('1　')
-  assert(fieldBy('区域 1 · 显示秒').v)
+  assert(fieldBy('区域 1 · 显示秒').v&&fieldBy('区域 1 · 日期后').v)
+  assert(lines()[1].endsWith('2027年01月01日 星期五'))
+  assert.equal(current.text[2],notice)
+  console.log('PASS date, optional weekday and Beijing new year')
   fieldBy('区域 2 · 播放').v=0
  }finally{Date.now=realNow}
  for(let j=1;j<=3;j++){
