@@ -97,6 +97,7 @@ function ensureTimer(){
     }
     for(const box of q)if(box.t!==t||box.dirty)render(box,t)
     drainDigits()
+    if(secondSigns.size||minuteSigns.size)tickClocks()
     if(wakeBoards.size||guideQueue.size||clockBoards.size)boardTasks()
   },1)
 }
@@ -364,6 +365,7 @@ function advanceCaptions(now){
  }
 }
 function clearText(e){
+ if(e?.clocks){stopClock(e);e.clocks=undefined}
  if(e?.animations){zoneBoards.delete(e);e.animations=undefined}
  if(e)clearLED(e)
  clearCaption(e)
@@ -807,6 +809,13 @@ function setAudience(d,e,view,verified){
   if(!list.length&&e.pausedAt===undefined){
    e.pausedAt=system.currentTick
    unwatchGuide(e)
+  }
+  if(e.clocks){
+   if(list.length){
+    refreshClock(e,Date.now())
+    const signs=e.clocks.some(c=>c.seconds)?secondSigns:minuteSigns
+    signs.add(e)
+   }else stopClock(e)
   }
   if(e.animations){
    if(list.length)zoneBoards.add(e)
@@ -3203,6 +3212,11 @@ function renderGuide(e,s){
    const width=s.vertical?1:fraction,height=s.vertical?fraction:1
    let msg=p.display
    const color=vmColors[p.color],pad=p.pad/100
+   if(p.source===4){
+    const clocks=e.clocks??=[]
+    clocks.push({seconds:p.seconds,color,row:e.text.length})
+    msg=clockText(Date.now(),p.seconds)
+   }
    if(p.play&&p.source===0){
     const cols=Math.max(1,Math.floor(width*w*(1-2*pad)/(height*h*p.zoom/100)))
     const plan=boardPlan(msg,[p.play===3?5:p.play,1,0,true],cols)
@@ -3224,6 +3238,40 @@ function renderGuide(e,s){
  }
  setAudience(e.d,e,e.panelView)
  if(e.animations&&e.panelView.audience?.length)zoneBoards.add(e)
+}
+// One wall-clock sample per active tick. Only visible signs subscribe.
+const minuteSigns=new Set(),secondSigns=new Set(),dueClocks=new Set()
+let lastMinute=-1,lastSecond=-1
+function clockText(ms,seconds){
+ const t=Math.floor(ms/1000)+8*3600
+ const two=n=>String(n%60).padStart(2,'0')
+ return String(Math.floor(t/3600)%24).padStart(2,'0')+':'+two(Math.floor(t/60))+(seconds?':'+two(t):'')
+}
+function stopClock(e){
+ minuteSigns.delete(e);secondSigns.delete(e);dueClocks.delete(e)
+}
+function refreshClock(e,ms){
+ for(const c of e.clocks){
+  const text=e.text[c.row],line=c.color+clockText(ms,c.seconds)
+  if(rowsByShape.get(text).line!==line)writeRow(text,line)
+ }
+}
+function tickClocks(){
+ const ms=Date.now(),second=Math.floor(ms/1000),minute=Math.floor(second/60)
+ if(second!==lastSecond){
+  lastSecond=second
+  for(const e of secondSigns)dueClocks.add(e)
+ }
+ if(minute!==lastMinute){
+  lastMinute=minute
+  for(const e of minuteSigns)dueClocks.add(e)
+ }
+ let budget=16
+ for(const e of dueClocks){
+  dueClocks.delete(e)
+  try{refreshClock(e,ms)}catch{vmSleep(e)}
+  if(!--budget)break
+ }
 }
 const zoneBoards=new Set()
 function advanceZones(){
@@ -3398,7 +3446,7 @@ function slotMenu(p,b,g,i){
  const vertical=flag('上下分区，关闭时左右分区',s.vertical,custom)
  const zones=Array.from({length:3},(_,j)=>{
   const part=s.parts?.[j]??{},name='区域 '+(j+1)+' · '
-  const source=dropdown(f,name+'来源',['文字','信号','路况','关闭'],part.source??(j?3:0),custom)
+  const source=dropdown(f,name+'来源',['文字','信号','路况','关闭','现实时间（北京时间）'],part.source??(j?3:0),custom)
   const when=k=>visible(custom,source.source,n=>k===n)
   const plain=when(0),sig=when(1)
   const text=input(name+'文字',part.source? '':part.msg??'',plain)
@@ -3415,7 +3463,8 @@ function slotMenu(p,b,g,i){
   prefix.source.subscribe(draw);direction.source.subscribe(draw);draw()
   f.label(preview,{visible:sig})
   const road=pickRoad(name+'已登记道路',part.source===2?part.msg:'',when(2))
-  const tint=dropdown(f,name+'颜色',['红','黄','绿','白','青','橙'],part.color??1,plain)
+  const secondsOn=flag(name+'显示秒（时:分:秒）',part.seconds,when(4))
+  const tint=dropdown(f,name+'颜色',['红','黄','绿','白','青','橙'],part.color??1,visible(custom,source.source,n=>n===0||n===4))
   const play=dropdown(f,name+'播放',['固定','左滚','右滚','翻页'],part.play??0,plain)
   const active=visible(custom,source.source,n=>n!==3)
   const expand=flag(name+'调整排版',false,active),layout=visible(active,expand,Boolean)
@@ -3426,9 +3475,9 @@ function slotMenu(p,b,g,i){
   return ()=>{
    const k=source()
    if(k===3)return null
-   const msg=cleanLabel(k===1?prefix():k===2?road():text(),k===2?16:64)
+   const msg=k===4?'':cleanLabel(k===1?prefix():k===2?road():text(),k===2?16:64)
    if(k===2&&!msg)throw Error(name+'请选择已登记道路。')
-   return {source:k,msg,group:k===1?direction():undefined,weight:weight(),color:tint(),align:align(),zoom:zoom(),pad:pad(),play:k?0:play()}
+   return {source:k,msg,seconds:k===4?secondsOn.getData():undefined,group:k===1?direction():undefined,weight:weight(),color:tint(),align:align(),zoom:zoom(),pad:pad(),play:k?0:play()}
   }
  })
  const readStyles=textStyles(f,show(10,11,12),s.styles,()=>type.getData()===11?[msg(),bottom()]:[msg()],color,[type,msg.source,bottom.source,color.source])
@@ -3452,7 +3501,7 @@ function slotMenu(p,b,g,i){
   if(t===7){v.times=times();v.ranges=timeRanges(v.times)}
   if(t===9){
    v.vertical=vertical.getData()
-   v.parts=zones.map(get=>get()).filter(z=>z&&(z.msg||z.source===1))
+   v.parts=zones.map(get=>get()).filter(z=>z&&(z.msg||z.source===1||z.source===4))
    if(!v.parts.length)throw Error('请填写分区。')
    v.roads=v.parts.filter(z=>z.source===2).map(z=>z.msg)
   }

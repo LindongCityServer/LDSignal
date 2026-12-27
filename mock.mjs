@@ -33,7 +33,7 @@ class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
  const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
- const api=Function('world','system','MolangVariableMap','DebugCircle','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {activeBoards:vmLive,pending:guideQueue,fullPlan,joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
+ const api=Function('world','system','MolangVariableMap','DebugCircle','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {minuteSigns,secondSigns,clockText,tickClocks,activeBoards:vmLive,pending:guideQueue,fullPlan,joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }
 function perm(states){return {getState:k=>states[k],withState:(k,v)=>perm({...states,[k]:v})}}
@@ -979,6 +979,32 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  action('添加模板')
  const fieldBy=k=>fields.find(v=>v.title.startsWith(k))
  fields[2].v=9
+ const realNow=Date.now
+ try{
+  Date.now=()=>Date.UTC(2026,11,31,15,59,59)
+  fieldBy('区域 1 · 来源').v=4
+  assert(!fieldBy('区域 1 · 文字').visible.v)
+  fieldBy('区域 2 · 来源').v=0
+  fieldBy('区域 2 · 文字').v='欢迎光临锦州银行山海有情'
+  fieldBy('区域 2 · 播放').v=1
+  action('确定并回到列表');action('保存并应用')
+  assert(lines()[0].endsWith('23:59'))
+  assert.equal(api.minuteSigns.size,1)
+  const screen=[...api.minuteSigns][0],row=screen.text[1],anim=screen.animations[0]
+  Date.now=()=>Date.UTC(2026,11,31,16,0,0)
+  api.tickClocks()
+  assert(lines()[0].endsWith('00:00'))
+  assert.equal(screen.text[1],row);assert.equal(screen.animations[0],anim)
+  await edit(banner);action('智能模板与轮播');action('1　')
+  fieldBy('区域 1 · 显示秒').v=true
+  action('确定并回到列表');action('保存并应用')
+  assert.equal(api.minuteSigns.size,0);assert.equal(api.secondSigns.size,1)
+  Date.now=()=>Date.UTC(2026,11,31,16,0,1)
+  api.tickClocks();assert(lines()[0].endsWith('00:00:01'))
+  await edit(banner);action('智能模板与轮播');action('1　')
+  assert(fieldBy('区域 1 · 显示秒').v)
+  fieldBy('区域 2 · 播放').v=0
+ }finally{Date.now=realNow}
  for(let j=1;j<=3;j++){
   const k='区域 '+j+' · '
   fieldBy(k+'来源').v=j===3?1:0
@@ -987,6 +1013,8 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  assert(!fieldBy('区域 3 · 文字').visible.v&&fieldBy('区域 3 · 信号前缀').visible.v)
  fieldBy('区域 3 · 信号方向').v=6
  action('确定并回到列表');action('保存并应用')
+ assert.equal(api.secondSigns.size,0)
+ console.log('PASS Beijing midnight, seconds, scroll retention and cleanup')
  assert(lines().some(l=>l.includes('123312 信号不可用')))
  await edit(banner);action('智能模板与轮播');action('1　')
  assert.equal(fieldBy('区域 3 · 信号方向').v,6)
