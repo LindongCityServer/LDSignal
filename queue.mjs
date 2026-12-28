@@ -25,7 +25,7 @@ const debugDrawer={addShape(shape){shapes.add(shape)},removeShape(shape){shapes.
 class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
- const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
+ const src=fs.readFileSync('BP/scripts/main.js','utf8').replace('wallNow=()=>Date.now()', 'wallNow=()=>system.currentTick*50').replace(/^import .*$/gm,'')
  const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {sampleBox,extras,drainDigits,clearLED,cost,halt,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }

@@ -49,53 +49,98 @@ system.beforeEvents.startup.subscribe(({blockComponentRegistry})=>{
 })
 
 const boxes=new Map(), cells=new Map(), live=new Set(), binding=new Map()
-const lanes=Array.from({length:10},()=>new Set())
-const lane=c=>lanes[Math.abs(c.p.x*7+c.p.y+c.p.z*3)%10]
-// Advance every lane once per ten callbacks even if the world clock is fixed or skips.
-// Keep ordinary countdown work staggered. Boxes with a safety transition
-// or flashing aspect due in the next second must not wait for their lane.
-const boundary=new Set()
-function watchBoundary(c,t){
- if(!live.has(c))return
- if(c.plan?.simple||c.plan?.slots){
-  if(c.mode===1||c.mode===0&&(c.urgent||c.flash))boundary.add(c)
-  else boundary.delete(c)
-  return
- }
- let urgent=c.mode===1
- if(c.mode===0){
-  let second=(Math.floor(t/2)+c.offset)%c.plan.total
-  for(const row of c.plan.rows){
-   if(second>=row.green+5){second-=row.green+5;continue}
-   const left=row.green-second
-   urgent=c.flash||left===1||left===2||left===3||left===0||left===-2||left===-4
-   break
-  }
- }
- if(urgent)boundary.add(c)
- else boundary.delete(c)
-}
+// One shared clock for all approaches and green waves. Only flashing heads
+// and animated pedestrians need the intermediate half-second callback.
+const boundary=new Set(),retries=new Set()
 let cursor=0,lastHalf=-1
-const half=()=>Math.floor(system.currentTick/10)
+const wallNow=()=>Date.now()
+const holds=new Set()
+let clockTick=-1,wall=0,logical=0,debt=0
+const boardTick=()=>Math.floor(wallNow()/50)
+function clockMs(){
+ const tick=system.currentTick
+ if(tick===clockTick)return logical
+ const now=wallNow()
+ if(clockTick<0||tick<clockTick){
+  logical=tick*50;debt=0;holds.clear()
+ }else{
+  // The physical clearance of one box must never slow unrelated clocks.
+  // Suspend the phase clock on large jumps instead of skipping transitions.
+  const delta=now-wall
+  if(delta<0)for(const c of live)if(c.guardEnd)c.guardAt+=delta
+  // Recover brief stalls at up to 5% over normal speed. Never repay a
+  // suspended world or a wall-clock discontinuity as rapid countdowns.
+  const elapsed=Math.max(0,Math.min(delta,500))
+  const repay=Math.min(debt,Math.floor(elapsed/20),500-elapsed)
+  logical+=elapsed+repay
+  debt=delta<0||delta>5000?0:Math.min(5000,debt-repay+delta-elapsed)
+ }
+ clockTick=tick;wall=now
+ return logical
+}
+const half=()=>Math.floor(clockMs()/500)
+function inClearance(c,t){
+ if(c.mode||c.dirty||!c.guardEnd||t<c.guardEnd||wall>=c.guardAt)return false
+ holds.add(c)
+ return true
+}
+function watchBoundary(c,t,arr=c.frames){
+ if(!live.has(c))return
+ if(c.mode===1||!c.mode&&c.flash)boundary.add(c)
+ else boundary.delete(c)
+ if(c.mode){c.guardEnd=0;return}
+ if(t%2||t!==Math.floor(logical/1000)*2)return
+ let amber=0,green=false,red=Infinity
+ for(let i=0;i<arr.length;i++){
+  const n=arr[i]
+  if(n>=325)amber=Math.max(amber,n-324)
+  else if(n>=160&&n!==319&&n!==320)green=true
+  else if(n>0&&n<=159)red=Math.min(red,n)
+ }
+ // Deadlines apply to the end of an interval, not every digit in it.
+ // Keep the shared phase offset even when an approach needs extra clearance.
+ const span=amber||(!green&&Number.isFinite(red)?red:0)
+ const end=span?t+2*span:0
+ if(end&&(end!==c.guardEnd||(amber>0)!==c.guardAmber)){
+  c.guardAt=wall+span*1000
+ }
+ c.guardEnd=end;c.guardAmber=amber>0
+}
 function activate(c){
   if(live.has(c))return
   scannedView=-1
-  live.add(c);lane(c).add(c)
+  live.add(c)
   ensureTimer()
 }
 function ensureTimer(){
  if(timer===undefined)timer=system.runInterval(()=>{
-    if(cursor%5===0&&(ledHosts.size||screens.size))refreshFaces(world.getAllPlayers())
-    if(zoneBoards.size)advanceZones()
-    if(playing.size)advanceCaptions(system.currentTick)
-    if(vmJobs.size)vmDrain()
-    const q=lanes[cursor],t=half()
-    cursor=(cursor+1)%10
-    if(t!==lastHalf){
-     lastHalf=t
-     for(const box of boundary)if(box.t!==t||box.dirty)render(box,t)
+    const t=half()
+    for(const c of holds){
+     if(inClearance(c,t))continue
+     holds.delete(c)
+     render(c,t-t%2)
     }
-    for(const box of q)if(box.t!==t||box.dirty)render(box,t)
+    if(t!==lastHalf){
+     const intermediate=t%2&&t===lastHalf+1
+     lastHalf=t
+     const start=profileUntil>=0?Date.now():0
+     for(const box of intermediate?boundary:live)if((box.t!==t||box.dirty)&&!inClearance(box,t))render(box,t)
+     if(start){
+      cost.schedule+=Date.now()-start
+      if(!(t%2)){
+       if(cost.prev&&cost.prevT===t-2)cost.jitter=Math.max(cost.jitter,Math.abs(start-cost.prev-1000))
+       cost.prev=start;cost.prevT=t
+      }
+     }
+    }
+    if(retries.size){
+     for(const c of retries)if(c.dirty&&live.has(c))render(c,t)
+     retries.clear()
+    }
+    if(++cursor%5===0&&(ledHosts.size||screens.size))refreshFaces(world.getAllPlayers())
+    if(zoneBoards.size)advanceZones()
+    if(playing.size)advanceCaptions(boardTick())
+    if(vmJobs.size)vmDrain()
     drainDigits()
     if(secondSigns.size||minuteSigns.size)tickClocks()
     if(wakeBoards.size||guideQueue.size||clockBoards.size)boardTasks()
@@ -107,7 +152,7 @@ function sleep(c){
  boundary.delete(c)
  for(const [e,j] of extras)if(j.c===c)cancelDigit(e)
   clearLED(c.p)
-  live.delete(c);lane(c).delete(c)
+  live.delete(c);holds.delete(c);c.guardEnd=0
   if(signLinks.size)syncSignals(c)
   if(!live.size&&!screens.size&&!wakeBoards.size&&!vmJobs.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
@@ -340,9 +385,9 @@ function resumeCaption(e){
  const p=e.playback
  if(!p||p.done)return
  if(!e.panelView.audience?.length){
-  if(playing.delete(e))p.remaining=Math.max(1,p.next-system.currentTick)
+  if(playing.delete(e))p.remaining=Math.max(1,p.next-boardTick())
  }else if(!playing.has(e)){
-  p.next=system.currentTick+p.remaining
+  p.next=boardTick()+p.remaining
   playing.add(e)
  }
 }
@@ -351,16 +396,22 @@ function advanceCaptions(now){
   const p=e.playback
   if(now<p.next)continue
   const end=p.count-1
-  if(p.index===end&&!p.loop&&p.mode!==6){p.done=true;playing.delete(e);continue}
-  const restore=!p.loop&&p.mode===6&&p.index===end
-  p.index=restore?end-1:(p.index+1)%p.count
-  const rows=p.chars?columnRows(p,p.index):captionFrame(p,p.index)
+  let rows,steps=0
+  // Skip intermediate writes, retaining endpoint pauses and one-shot playback.
+  do{
+   if(p.index===end&&!p.loop&&p.mode!==6){p.done=true;playing.delete(e);break}
+   const restore=!p.loop&&p.mode===6&&p.index===end
+   p.index=restore?end-1:(p.index+1)%p.count
+   rows=p.chars?columnRows(p,p.index):captionFrame(p,p.index)
+   p.next+=p.period+(p.parts?p.atEdge?p.hold:0:!p.index||p.index===(p.pauseAt??(p.mode===6?end-1:end))?p.hold:0)
+   if(restore){p.done=true;playing.delete(e);break}
+  }while(now>=p.next&&++steps<32)
+  if(!rows)continue
+  if(now>=p.next)p.next=now+p.period
   try{
    for(let i=0;i<rows.length;i++)if(rows[i]!==p.rows[i])writeRow(e.text[i],p.color+((p.paint?p.paint(rows[i],p.color):rows[i])||' '))
    if(e.vm&&p.mode===6)vmLight(e,rows.some(Boolean))
    p.rows=rows
-   p.next=now+p.period+(p.parts?p.atEdge?p.hold:0:!p.index||p.index===(p.pauseAt??(p.mode===6?end-1:end))?p.hold:0)
-   if(restore){p.done=true;playing.delete(e)}
   }catch{if(e.vm)vmSleep(e);else{clearText(e);e.last=-1}}
  }
 }
@@ -692,7 +743,7 @@ function dropLED(host,k){
  host[slot]=undefined
 }
 // Only first creation of a redundant countdown, never the physical signal.
-const extras=new Map(),cost={wake:0,index:0,phase:0,paint:0,text:0,view:0,drop:0,cancel:0,retry:0,age:0,stale:0,error:'无'}
+const extras=new Map(),cost={schedule:0,jitter:0,prev:0,prevT:0,wake:0,index:0,phase:0,paint:0,text:0,view:0,drop:0,cancel:0,retry:0,age:0,stale:0,error:'无'}
 function cancelDigit(e){
  if(!extras.size)return
  const job=extras.get(e)
@@ -712,17 +763,19 @@ let profileUntil=-1,audienceDirty=false
 const sampling=new Set()
 function sampleBox(p,c){
  if(sampling.has(p.id))return p.sendMessage('正在采样，请等待本次结果。')
- const id=p.id,base={...cost},start=system.currentTick
+ if(!sampling.size){cost.jitter=cost.prev=0}
+ const id=p.id,base={...cost},start=system.currentTick,started=Date.now()
  sampling.add(id)
  profileUntil=start+200
  system.runTimeout(()=>{
   sampling.delete(id)
   if(!sampling.size)profileUntil=-1
   if(!p.isValid||!p.hasTag('ldsignal.edit'))return
+  const elapsed=Math.max(1,Date.now()-started)
   const delta=k=>cost[k]-base[k]
   const phase=live.has(c)&&c.frames?c.frames.join('/'):'未激活'
   p.sendMessage('控制箱 '+[c.p.x,c.p.y,c.p.z].join(',')+' · '+modes[c.mode]+' · 相位 '+phase+
-   ' · 活动 '+live.size+' · 排队 '+extras.size+'\n全局采样 10 秒（200 tick）增量 ms · 索引 '+delta('index')+
+   ' · 活动 '+live.size+' · 排队 '+extras.size+'\n采样 '+elapsed+' ms · TPS '+((system.currentTick-start)*1000/elapsed).toFixed(2)+' · 最大秒差 '+cost.jitter+' ms · 调度 '+delta('schedule')+' ms · 索引 '+delta('index')+
    '（含唤醒 '+delta('wake')+'）· 相位 '+delta('phase')+' · 绘制 '+delta('paint')+
    ' · 字形 '+delta('text')+' · 观看者 '+delta('view')+'。绘制含内部操作，嵌套计时不可相加。'+
    '\n丢弃 '+delta('drop')+' · 取消 '+delta('cancel')+' · 重试 '+delta('retry')+' · 过期写入 '+delta('stale')+ (cost.error===base.error?'':' · 新错误 '+cost.error))
@@ -732,6 +785,7 @@ function drainDigits(){
  if(!extras.size)return
  const start=Date.now()
  let count=0
+ const snapshots=new Map()
  for(const [e,j] of extras){
   if(count++>=8||Date.now()-start>=2)break
   extras.delete(e)
@@ -747,8 +801,13 @@ function drainDigits(){
    for(const player of h.digits){
     try{
      if(player.isValid===false||player.dimension.id!==h.d.id)continue
-     const p=player.location,mode=player.graphicsMode,rtx=mode==='RayTraced'
-     now.push({player,d:h.d.id,p,rtx,deferred:mode==='Deferred',eye:rtx?player.getHeadLocation?.()??p:p})
+     let view=snapshots.get(player)
+     if(!view){
+      const p=player.location,mode=player.graphicsMode,rtx=mode==='RayTraced'
+      view={player,d:h.d.id,p,rtx,deferred:mode==='Deferred',eye:rtx?player.getHeadLocation?.()??p:p}
+      snapshots.set(player,view)
+     }
+     now.push(view)
     }catch{}
    }
    const previous=h.digits
@@ -813,7 +872,7 @@ function setAudience(d,e,view,verified){
   // Keep hidden until the scheduler has resolved the current source values.
   if(list.length&&e.pausedAt!==undefined&&!verified){guideQueue.add(e);return}
   if(!list.length&&e.pausedAt===undefined){
-   e.pausedAt=system.currentTick
+   e.pausedAt=boardTick()
    unwatchGuide(e)
   }
   if(e.animations){
@@ -989,6 +1048,7 @@ function ledError(e,err){
 }
 function illuminate(d,e,n,box){
  if(e.kind===9||e.kind>=12&&e.kind!==16)return
+ if(e.led&&e.led.value===n&&!e.led.retryDigit&&e.led.face===e.face&&!e.diagonal)return
  if(e.diagonal||!n||!normals[e.face]||!nearLED(d,e)){clearLED(e);return}
  try{
   let host=e.led
@@ -1139,7 +1199,7 @@ function askCrossing(c,e,p){
  const repeat=a.requested||a.step>0
  if(!repeat){
   // Round a fractional start upwards so a late click cannot shorten preparation.
-  const start=Math.ceil(system.currentTick/20)
+  const start=Math.ceil(clockMs()/1000)
   a.end=Math.min(a.end,start+driveDelay(plan,start-a.start))
   a.requested=true
   c.dirty=true;render(c,t)
@@ -1158,7 +1218,7 @@ function crossing(c){
    const fault=crossingHeads(c,c.plan)
    if(fault){clearWalk(c);return}
    if(!c.demand){
-    const start=Math.ceil(system.currentTick/20)
+    const start=Math.ceil(clockMs()/1000)
     c.demand={step:4,start,end:start+c.plan.red,ready:0,plan:c.plan,initial:true}
    }else if(c.markers){
     const keep=c.demand;clearWalk(c);c.demand=keep
@@ -2196,7 +2256,7 @@ async function vmPanel(p,b,resume){
 let epoch=0,scannedView=-1
 function retryDevices(c){
  for(const e of c.list)e.retry=false
- c.retry=false;c.dirty=true
+ c.retry=false;c.dirty=true;retries.add(c)
 }
 function refresh(){
   if(screens.size)checkScreens()
@@ -2273,7 +2333,7 @@ function halt(){
  pendingPanel=undefined
  for(const c of live)if(c.demand)clearWalk(c)
   scannedView=-1
- boundary.clear();lastHalf=-1
+ boundary.clear();retries.clear();holds.clear();clockTick=lastHalf=-1
   extras.clear()
   if(fillTask!==undefined)system.clearRun(fillTask)
   fillTarget=fillTask=undefined
@@ -2290,7 +2350,7 @@ function halt(){
   if(scan!==undefined)system.clearRun(scan)
   timer=scan=undefined
   indexed=false
-  plans.clear();loaded.clear();boxes.clear();cells.clear();live.clear();for(const q of lanes)q.clear();binding.clear()
+  plans.clear();loaded.clear();boxes.clear();cells.clear();live.clear();binding.clear()
 }
 function start(){
   updateViewers(world.getAllPlayers())
@@ -3464,7 +3524,7 @@ async function panel(p,c,advanced=false,draft=null){
    save(c)
    p.sendMessage('已保存 · '+modes[c.mode]+(c.solar?' · 独立运行':' · '+c.list.length+'/'+deviceLimit(c)+' 台'))
   })
-  button('开始采样 10 秒',()=>sampleBox(p,c))
+  button('开始采样 200 tick',()=>sampleBox(p,c))
   if(c.solar)return await f.show()
   button('配时预览与体检',()=>review(readSimple()))
   button('路口工具 · 模板、绿波、联动',()=>nextForm(p,()=>timingTools(p,c)))
@@ -3689,11 +3749,12 @@ function unsubscribeGuide(e){
 function subscribeGuide(e,g){
  e.guide=g
  e.slot=g.auto?g.items.findIndex(s=>s.on):g.current
- e.until=system.currentTick+20*g.items[e.slot].seconds
+ e.until=boardTick()+20*g.items[e.slot].seconds
  watchGuide(e,g)
 }
 function needsClock(s){return s.type===7||s.controls?.some(c=>c?.mode===1)}
 function watchGuide(e,g){
+ if(g.auto)nextRotation=Math.min(nextRotation,e.until)
  attachSources(e,g)
  if(g.auto||g.event||needsClock(g.items[e.slot])||g.items[e.slot].type===15)clockBoards.add(e)
 }
@@ -3711,7 +3772,7 @@ function resumeGuide(e){
  const view=e.panelView
  const list=view&&audience(e.d,e,view.face,view.depth,view.range,view.audience)
  if(!list?.length)return
- const delta=system.currentTick-e.pausedAt
+ const delta=boardTick()-e.pausedAt
  e.until+=delta
  for(const a of e.animations??[])a.next+=delta
  e.pausedAt=undefined
@@ -3719,22 +3780,34 @@ function resumeGuide(e){
  updateGuide(e)
  if(e.panelView===view)setAudience(e.d,e,view,list)
 }
+let boardSecond=-1,nextRotation=Infinity
 function boardTasks(){
- const now=system.currentTick
- if(now%20===0)for(const e of clockBoards){
+ const now=boardTick(),second=Math.floor(now/20)
+ const poll=second!==boardSecond
+ boardSecond=second
+ if(poll||now>=nextRotation){
+ nextRotation=Infinity
+ for(const e of clockBoards){
   const g=e.guide
   if(g.auto&&now>=e.until){
    const old=e.slot
-   for(let i=0;i<g.items.length;i++){e.slot=(e.slot+1)%g.items.length;if(g.items[e.slot].on)break}
-   e.until=now+g.items[e.slot].seconds*20
+   const cycle=g.items.reduce((sum,item)=>sum+(item.on?item.seconds*20:0),0)
+   if(cycle>0)e.until+=Math.floor((now-e.until)/cycle)*cycle
+   for(let i=0;i<g.items.length&&now>=e.until;i++){
+    e.slot=(e.slot+1)%g.items.length
+    if(g.items[e.slot].on)e.until+=g.items[e.slot].seconds*20
+   }
    if(old!==e.slot){detachSources(e);attachSources(e,g);guideQueue.add(e)}
   }
+  if(g.auto)nextRotation=Math.min(nextRotation,e.until)
+  if(!poll)continue
   if(g.event&&g.end&&g.end<=Date.now()){
    g.event=0
    guideQueue.add(e)
    if(!g.auto&&!needsClock(g.items[e.slot])&&g.items[e.slot].type!==15)clockBoards.delete(e)
   }else if(g.event||needsClock(g.items[e.slot]))guideQueue.add(e)
   else if(g.items[e.slot].type===15&&e.plateMinute!==Math.floor(Date.now()/60000))guideQueue.add(e)
+ }
  }
  let budget=16
  for(const e of guideQueue){
@@ -3907,7 +3980,7 @@ function renderGuide(e,s){
      const plan=boardPlan(msg,[p.play===3?5:p.play,1,0,true],cols)
      if(plan.count>1){
       const a=e.animations??=[]
-      a.push({plan,color,row:e.text.length,index:0,next:system.currentTick+plan.period})
+      a.push({plan,color,row:e.text.length,index:0,next:boardTick()+plan.period})
       msg=captionFrame(plan,0)[0].padEnd(cols)
      }
     }
@@ -3972,15 +4045,17 @@ function tickClocks(){
 }
 const zoneBoards=new Set()
 function advanceZones(){
+ const now=boardTick()
  for(const e of zoneBoards){
   if(!e.panelView?.audience?.length)continue
   for(const a of e.animations){
-   if(a.next>system.currentTick)continue
-   a.index=(a.index+1)%a.plan.count
+   if(a.next>now)continue
+   const steps=1+Math.floor((now-a.next)/a.plan.period)
+   a.index=(a.index+steps)%a.plan.count
    const line=a.color+captionFrame(a.plan,a.index)[0].padEnd(a.plan.columns)
    try{if(rowsByShape.get(e.text[a.row]).line!==line)writeRow(e.text[a.row],line)}
    catch{vmSleep(e);break}
-   a.next=system.currentTick+a.plan.period
+   a.next+=steps*a.plan.period
   }
  }
 }
@@ -4440,9 +4515,7 @@ function eightWayRender(c,t,partial){
  const sec=Math.floor(t/2)%30,active=c.approaches[Math.floor(t/60)%8]
  // Only animated pedestrians or blinking lenses need a half-second update.
  c.flash=!c.mode&&((sec<15&&active.some(e=>e.kind===5))||sec>=22&&sec<25)
- // Keep lamp transitions on the exact tick, stagger ordinary countdowns.
- if(live.has(c)&&(c.mode===1||!c.mode&&(c.flash||sec===11||sec===14||sec===16||sec===21||sec===24||sec===27||sec===29)))boundary.add(c)
- else boundary.delete(c)
+ watchBoundary(c,t,out)
  for(const e of partial?active:c.list){
   if(e.kind===10||e.retry)continue
   if(e.kind===12||e.kind===13){

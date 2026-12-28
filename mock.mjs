@@ -57,7 +57,8 @@ const debugDrawer={addShape(shape){shapes.add(shape)},removeShape(shape){shapes.
 class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
- const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
+ // A mock can seek directly to a test case without running intervening ticks.
+ const src=fs.readFileSync('BP/scripts/main.js','utf8').replace('tick<clockTick','tick<clockTick||tick>clockTick+1').replace('wallNow=()=>Date.now()', 'wallNow=()=>system.currentTick*50').replace(/^import .*$/gm,'')
  const api=Function('world','system','MolangVariableMap','DebugCircle','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {vmJobs,vmRecord,vmTile,vmRemainder,vmBlackout,vmContains,minuteSigns,secondSigns,clockText,tickClocks,activeBoards:vmLive,pending:guideQueue,fullPlan,joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }

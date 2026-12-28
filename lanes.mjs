@@ -25,8 +25,8 @@ const debugDrawer={addShape(shape){shapes.add(shape)},removeShape(shape){shapes.
 class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
- const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
- const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {register,render,boundary,sampleBox,extras,drainDigits,clearLED,cost,halt,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
+ const src=fs.readFileSync(process.env.SIGNAL_SOURCE||'BP/scripts/main.js','utf8').replace('wallNow=()=>Date.now()', 'wallNow=()=>system.currentTick*(system.ms||50)').replace(/^import .*$/gm,'')
+ const api=Function('world','system','MolangVariableMap','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {vmLight,vmJobs,fillLevel,guideClock,holds:typeof holds==="undefined"?null:holds,retries:typeof retries==="undefined"?null:retries,zoneBoards,rowsByShape,ledHosts,register,render,boundary,sampleBox,extras,drainDigits,clearLED,cost,halt,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }
 
@@ -67,5 +67,93 @@ for(let i=0;i<720;i++){
 }
 console.log('720 ticks, 10 lanes, 4 lights, errors',fail)
 assert.equal(fail,0)
+if(process.argv.includes('--switch')){
+ const tiles=Number(process.env.TILES||192)
+ let writes=0,flips=0,peak=0,wrong=0,reads=0,secEdges=[],last,day=6000
+ const panel=Array.from({length:tiles},()=>({typeId:'lds:vms',permutation:perm({'minecraft:cardinal_direction':'north'}),setPermutation(a){writes++;this.permutation=a}}))
+ const vm={w:64,h:tiles/64,k:'x',p:{x:0,y:0,z:0},face:0,hue:1,d:{getBlock(p){reads++;return panel[p.y*64+p.x]}}}
+ world.getTimeOfDay=()=>day
+ const start=386019720
+ system.ms=Number(process.env.MS||50)
+ const minutes=60,limit=minutes*60000/system.ms
+ const zone={plan:lib.captionPlan('ABCDEFGHIJKLMNOPQRST',[1,2,0,true]),index:0,next:start*system.ms/50+5,color:'',row:0}
+ const text={setText(){}}
+ api.rowsByShape.set(text,{line:'',copies:[]})
+ api.zoneBoards.add({panelView:{audience:[player]},animations:[zone],text:[text]})
+ let wrongZone=0
+ const ref=new Uint16Array(8)
+ for(let i=0;i<limit;i++){
+  system.currentTick=start+i
+  if(i%60===0){
+   if(!process.env.FIXED){day=day===6000?18000:6000;flips++}
+   t=day
+   assert.equal(api.guideClock({real:false}).minute,day===6000?720:0)
+   vm.night=api.fillLevel()===2
+   api.vmLight(vm,true)
+  }
+  timers[1]()
+  peak=Math.max(peak,api.vmJobs.size)
+  if(i<60)continue
+  const n=boxList[0].frames[0]
+  if(last===163&&n===162)secEdges.push(i*system.ms)
+  last=n
+  if(i*system.ms%1000===0){
+   lib.frame(boxList[0].plan,(start+i)*system.ms/500,0,0,ref)
+   for(const c of boxList)if(c.frames.some((n,j)=>n!==ref[j]))wrong++
+  }
+  if(zone.index!==Math.floor(i*system.ms/250)%zone.plan.count)wrongZone++
+ }
+ const pending=vm.remaining
+ let tail=0
+ while(api.vmJobs.size&&tail<1000){system.currentTick++;timers[1]();tail++}
+ const settledWrites=writes,settledReads=reads
+ for(let i=0;i<6000;i++){
+  system.currentTick++
+  if(i%60===0)api.vmLight(vm,true)
+  timers[1]()
+ }
+ assert.equal(reads,settledReads)
+ assert.equal(writes,settledWrites)
+ assert(panel.every(b=>b.permutation.getState('lds:glow')===(vm.night?7:1)))
+ const cycle=(secEdges.at(-1)-secEdges[0])/(secEdges.length-1)
+ console.log({tiles,flips,reads,writes,peak,pending,tail,cycle,wrong,wrongZone})
+ assert.equal(api.vmJobs.size,0)
+ if(!process.env.SIGNAL_SOURCE){assert.equal(cycle,18000);assert.equal(wrong,0);assert.equal(wrongZone,0)}
+ api.zoneBoards.clear()
+}
+if(process.argv.includes('--soak')){
+ player.location={x:1045,y:101,z:0}
+ api.updateViewers([player])
+ const logs=[],chars='ABCDEFGHIJKLMNOPQRST'
+ let changes=0
+ const plan=lib.captionPlan(chars,[1,2,0,true])
+ const animation={plan,index:0,next:725,color:'',row:0}
+ const text={setText(){changes++}}
+ api.rowsByShape.set(text,{line:'',copies:[]})
+ api.zoneBoards.add({panelView:{audience:[player]},animations:[animation],text:[text]})
+ for(let hour=1;hour<=24;hour++){
+  let start=performance.now(),peak=0,wrong=0
+  for(let tick=720+(hour-1)*72000;tick<720+hour*72000;tick++){
+   system.currentTick=tick
+   timers[1]()
+   peak=Math.max(peak,api.extras.size)
+   if(!(tick%20)){
+    const expected=new Uint16Array(8)
+    lib.frame(boxList[0].plan,tick/10,0,0,expected)
+    for(const c of boxList)if(c.frames.some((n,i)=>n!==expected[i]))wrong++
+   }
+   assert.equal(animation.index,Math.floor((tick-720)/5)%plan.count)
+  }
+  const ms=Math.round(performance.now()-start)
+  const row={hour,ms,wrong,peak,queue:api.extras.size,holds:api.holds?.size??0,retries:api.retries?.size??0,hosts:api.ledHosts.size,shapes:shapes.size}
+  logs.push(row)
+  console.log(JSON.stringify(row))
+  if(!process.env.SIGNAL_SOURCE)assert.equal(wrong,0)
+  assert.equal(row.queue+row.holds+row.retries,0)
+  assert(row.hosts<=40&&row.shapes<=80)
+ }
+ console.log('frames',changes,'first/last 6h ms',...[logs.slice(0,6),logs.slice(-6)].map(x=>x.reduce((s,r)=>r.ms+s,0)))
+ api.zoneBoards.clear()
+}
 api.halt()
 assert.equal(api.boundary.size,0)

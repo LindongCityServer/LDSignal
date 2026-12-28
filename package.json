@@ -1,10 +1,10 @@
 {
   "name": "ldsignal",
-  "version": "1.8.35",
+  "version": "1.8.36",
   "private": true,
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test": "node test.mjs && node mock.mjs && node lanes.mjs && node invalidate.mjs && node queue.mjs && node walk.mjs && node walk-ui.mjs && node board24.mjs && node timing25.mjs && node eight-way.mjs"
+    "test": "node test.mjs && node mock.mjs && node lanes.mjs && node invalidate.mjs && node queue.mjs && node walk.mjs && node walk-ui.mjs && node board24.mjs && node timing25.mjs && node eight-way.mjs && node drift.mjs"
   }
 }
