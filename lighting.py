@@ -21,18 +21,40 @@ def png(im):
 def uid(name):return str(uuid.uuid5(uuid.UUID(base['uuid']),name))
 for cap,title in [('raytraced','RTX'),('pbr','PBR')]:
  manifest=dict(format_version=2,header=dict(name='LD Signal · '+title,description='LED emission · place above LD Signal RP',uuid=uid(title),version=base['version'],min_engine_version=base['min_engine_version']),modules=[dict(type='resources',uuid=uid(title+'-resources'),version=base['version'])],capabilities=[cap])
+ manifest['header']['version']=manifest['modules'][0]['version']=max(base['version'],[1,8,35])
  target=root/('LD-Signal-'+title+'.mcpack')
  with zipfile.ZipFile(target,'w',8) as out:
   # Both overlays inherit countdown glyphs from RP, even when ray tracing is off.
   out.writestr('manifest.json',json.dumps(manifest))
   out.writestr('textures/terrain_texture.json',json.dumps(atlas))
+  # Shared neutral face. DebugText supplies the colours, state 14 keeps its own blue.
+  out.writestr('textures/blocks/ld_vms_dark_mer.png',png(Image.new('RGB',(16,16),(0,0,195))))
   for name in vms:
    prefix='textures/blocks/'+name
-   out.writestr(prefix+'.png',png(Image.open(rp/(prefix+'.png')).convert('RGBA')))
-   out.write(rp/(prefix+'.texture_set.json'),prefix+'.texture_set.json')
+   face=Image.open(rp/(prefix+'.png')).convert('RGBA')
+   rel=prefix+'.texture_set.json'
+   if name!='ld_vms14':
+    face.paste((3,4,4,255),(0,0,12,12))
+    dark=json.loads((rp/rel).read_bytes())
+    dark['minecraft:texture_set']['metalness_emissive_roughness']='ld_vms_dark_mer'
+    out.writestr(prefix+'.png',png(face))
+    out.writestr(rel,json.dumps(dark))
+    continue
+   out.writestr(prefix+'.png',png(face))
+   if cap=='pbr' and name=='ld_vms14':
+    blue=json.loads((rp/rel).read_bytes())
+    blue['minecraft:texture_set']['metalness_emissive_roughness']='ld_vms_mer_blue'
+    out.writestr(rel,json.dumps(blue))
+    out.writestr('textures/blocks/ld_vms_mer_blue.png',png(Image.open(rp/'textures/blocks/ld_vms_mer1.png').convert('RGB').point([*range(256)]+[min(8,v) for v in range(256)]+[*range(256)])))
+   else:out.write(rp/rel,rel)
   for level in (1,2):
    rel=f'textures/blocks/ld_vms_mer{level}.png'
-   out.write(rp/rel,rel)
+   if cap=='pbr':
+    # VMS glyphs are separate. Emitting the whole tinted panel obscures them at night.
+    panel=Image.open(rp/rel).convert('RGB')
+    panel=Image.merge('RGB',(panel.getchannel('R'),Image.new('L',panel.size,0),panel.getchannel('B')))
+    out.writestr(rel,png(panel))
+   else:out.write(rp/rel,rel)
   for suffix in ['strip0','strip1','strip2','strip3','column','its_on']:
    prefix='textures/blocks/ld_'+suffix
    out.writestr(prefix+'.png',png(Image.open(rp/(prefix+'.png')).convert('RGBA')))
@@ -58,3 +80,10 @@ for cap,title in [('raytraced','RTX'),('pbr','PBR')]:
   for key,mode in [('color','RGBA'),('metalness_emissive_roughness','RGB')]:
    im=Image.open(io.BytesIO(z.read('textures/blocks/'+layers[key]+'.png')))
    assert im.mode==mode and im.size==source.size
+  for name in vms:
+    layer=json.loads(z.read('textures/blocks/'+name+'.texture_set.json'))['minecraft:texture_set']
+    mask=Image.open(io.BytesIO(z.read('textures/blocks/'+layer['metalness_emissive_roughness']+'.png')))
+    assert mask.getchannel('G').getextrema()==(0,(8 if cap=='pbr' else 44) if name=='ld_vms14' else 0)
+    original=Image.open(rp/('textures/blocks/'+name+'.png')).convert('RGBA')
+    if name!='ld_vms14':original.paste((3,4,4,255),(0,0,12,12))
+    assert Image.open(io.BytesIO(z.read('textures/blocks/'+name+'.png'))).tobytes()==original.tobytes()

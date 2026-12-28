@@ -52,7 +52,21 @@ def hardware(put,icons,blocks,names,perms):
     for u in c['uv'].values():
      if u['uv'][1]==3:
       u['uv']=[210,163] if u['uv'][0]==3 else [214,173]
-  put('RP/models/blocks/'+k+'.geo.json',{'format_version':'1.21.0','minecraft:geometry':[model(geo,512 if i else 256,cubes),icon]})
+  variants=[model(geo,512 if i else 256,cubes),icon]
+  if i:
+   from copy import deepcopy
+   diagonal=deepcopy(variants[0])
+   diagonal['description']['identifier']=geo+'_diagonal'
+   body=diagonal['bones'][0]
+   body.update(pivot=[0,8,0],rotation=[0,45,0])
+   if k=='arm_x':
+    bar=body['cubes'][0]
+    half=8*2**.5
+    bar['origin'][0]=-half
+    bar['size'][0]=2*half
+    body['cubes']=[bar]
+   variants.append(diagonal)
+  put('RP/models/blocks/'+k+'.geo.json',{'format_version':'1.21.0','minecraft:geometry':variants})
   comp={'minecraft:geometry':dict(identifier=geo),'minecraft:material_instances':mat('ld_signal' if i else 'ld_signal_icons'),'minecraft:selection_box':box,'minecraft:collision_box':[box] if i else False,'minecraft:light_dampening':0,
         'minecraft:item_visual':dict(geometry=dict(identifier=geo+'_icon'),material_instances=mat('ld_signal_icons'))}
   spec=dict(description=desc,components=comp)
@@ -61,5 +75,8 @@ def hardware(put,icons,blocks,names,perms):
    desc['states']={'lds:ns':[False,True]}
    comp['lds:align_arm']={}
    spec['permutations']=[dict(condition="q.block_state('lds:ns')",components={'minecraft:transformation':dict(rotation=[0,90,0])})]
+  if i:
+   desc.setdefault('states',{})['lds:diagonal']=[False,True]
+   spec.setdefault('permutations',[]).append(dict(condition="q.block_state('lds:diagonal')",components={'minecraft:geometry':dict(identifier=geo+'_diagonal')}))
   put('BP/blocks/'+k+'.json',{'format_version':'1.26.60','minecraft:block':spec})
 

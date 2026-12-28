@@ -1,1 +1,1 @@
-{"format_version":2,"header":{"name":"LD Signal RP","description":"临东交通信号 · 1.8.23","version":[1,8,23],"uuid":"ca36ea42-b162-44f5-8db0-e964c466a100","min_engine_version":[1,26,60]},"modules":[{"uuid":"ca36ea42-b162-44f5-8db0-e964c466a103","type":"resources","version":[1,8,23]}]}
+{"format_version":2,"header":{"name":"LD Signal RP","description":"临东交通信号 · 1.8.35","version":[1,8,35],"uuid":"ca36ea42-b162-44f5-8db0-e964c466a100","min_engine_version":[1,26,60]},"modules":[{"uuid":"ca36ea42-b162-44f5-8db0-e964c466a103","type":"resources","version":[1,8,35]}]}

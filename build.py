@@ -9,11 +9,11 @@ def put(p,obj):
  p.parent.mkdir(exist_ok=True,parents=True)
  p.write_text(json.dumps(obj,ensure_ascii=False,separators=(',',':')),encoding='utf8')
 def uid(i):return 'ca36ea42-b162-44f5-8db0-e964c466a10'+str(i)
-v=[1,8,23]
+v=[1,8,35]
 def mod(i,t):return dict(uuid=uid(i),type=t,version=v)
 for pack in ('BP','RP'):
  bp=pack=='BP'
- m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.8.23',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
+ m=dict(format_version=2,header=dict(name='LD Signal '+pack,description='临东交通信号 · 1.8.35',version=v,uuid=uid(int(bp)),min_engine_version=[1,26,60]),modules=[mod(2,'data') if bp else mod(3,'resources')])
  if bp:
   m['modules'].append(dict(mod(4,'script'),language='javascript',entry='scripts/main.js'))
   m['dependencies']=[dict(uuid=uid(0),version=v),dict(module_name='@minecraft/server',version='2.11.0'),dict(module_name='@minecraft/debug-utilities',version='1.0.0-beta'),dict(module_name='@minecraft/server-ui',version='2.4.0-beta')]
@@ -319,6 +319,20 @@ for kind,title in [('box','小型控制箱 · 48 格'),('large_box','大型控�
   cube(0,8,7.75,.25,.25,.20,0)
   bones['body'][-1]['uv']={'north':dict(uv=[510,510],uv_size=[1,1])}
  variants.insert(0,model(geo,bones))
+ diagonal=kind in ('round','through','left','right','uturn','bike','bike_left')
+ if kind in ('ped','tram'):
+  from copy import deepcopy
+  angled=deepcopy(variants[0])
+  angled['description']['identifier']=geo+'_diagonal'
+  for part in angled['bones']:part['parent']='mount45'
+  angled['bones'].insert(0,dict(name='mount45',pivot=[0,8,15.375],rotation=[0,45,0]))
+  variants.append(angled)
+  states['lds:diagonal']=[False,True]
+ if diagonal:
+  rotated=model(geo+'_diagonal',{k:v for k,v in bones.items() if k in ('body','lamp3','lamp4','lamp5')})
+  for part in rotated['bones']:part['parent']='mount45'
+  rotated['bones'].insert(0,dict(name='mount45',pivot=[0,8,15.375],rotation=[0,45,0]))
+  variants.append(rotated)
  put('RP/models/blocks/'+kind+'.geo.json',{'format_version':'1.21.0','minecraft:geometry':variants})
  desc=dict(identifier=ident,menu_category=dict(category='construction',group='lds:signals'),traits={'minecraft:placement_direction':dict(enabled_states=['minecraft:cardinal_direction'],y_rotation_offset=180)})
  if states:desc['states']=states
@@ -330,6 +344,13 @@ for kind,title in [('box','小型控制箱 · 48 格'),('large_box','大型控�
  if kind not in ('box','large_box'):comp['minecraft:item_visual']={'geometry':{'identifier':geo+'_icon'},'material_instances':{'*':dict(mats['*'],texture='ld_signal_icons')}}
  perms=[dict(condition=D+" == '"+face+"'",components={'minecraft:transformation':dict(rotation=[0,a,0])}) for face,a in [('south',180),('west',90),('east',-90)]]
  rules=perms
+ if kind in ('ped','tram'):
+  rules=perms+[dict(condition="q.block_state('lds:diagonal')",components={'minecraft:geometry':dict(identifier=geo+'_diagonal',bone_visibility=vis)})]
+ if diagonal:
+  # Reserved combinations outside the regular countdown encoder.
+  lights={'lamp'+str(i+2):T+' == '+str(i) for i in [1,2,3]}
+  rules=perms+[dict(condition=f'{S} == 1 && {U} == 10 && {T} <= 3',components={
+   'minecraft:geometry':dict(identifier=geo+'_diagonal',bone_visibility=lights)})]
  if kind=='box':
   desc['states']={'lds:mounted':[False,True]}
   comp['lds:mount_box']={}

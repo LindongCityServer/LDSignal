@@ -1,7 +1,7 @@
 import {DebugText,debugDrawer} from '@minecraft/debug-utilities'
 import {world,system} from '@minecraft/server'
 import {CustomForm,ObservableString,ObservableBoolean,ObservableNumber} from '@minecraft/server-ui'
-import {styledRows,roadLevels,boardTypes,laneMarks,incidents,cleanLabel,roadData,timeRanges,timeOn,routeAdvice,signalLabel,marqueePlan,driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
+import {windowPreset,windowFrame,styledRows,roadLevels,boardTypes,laneMarks,incidents,cleanLabel,roadData,timeRanges,timeOn,routeAdvice,signalLabel,marqueePlan,driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
 
 // One item, two axes. Set orientation before placement, with no later updates.
 system.beforeEvents.startup.subscribe(({blockComponentRegistry})=>{
@@ -57,7 +57,7 @@ const lane=c=>lanes[Math.abs(c.p.x*7+c.p.y+c.p.z*3)%10]
 const boundary=new Set()
 function watchBoundary(c,t){
  if(!live.has(c))return
- if(c.plan?.simple){
+ if(c.plan?.simple||c.plan?.slots){
   if(c.mode===1||c.mode===0&&(c.urgent||c.flash))boundary.add(c)
   else boundary.delete(c)
   return
@@ -492,14 +492,15 @@ function laneIcon(e,a,offset,span){
  if(a===1){
   const [x,z]=normals[e.face],scale=span*3.18
   addSignRow(e.d,e,e.face,x,z,.35,e.y+.5+.096*scale,scale,'§c§lX',false,offset)
- }else if(a===8)boardGlyph(e,'§c\uecb5',offset,0,size/4)
+ }else if(a===8)boardGlyph(e,'\uecb5',offset,0,size/4)
  else if(a===7)addLimit(e,null,offset,span)
  else if(a===4||a===5){
   const [x,z]=normals[e.face],scale=span*(a===4?3.25:1.36)
   addSignRow(e.d,e,e.face,x,z,.35,e.y+.5+.096*scale,scale,a===4?'§e§l↓':'§f§lBUS',false,offset)
  }else if(a!==6)boardGlyph(e,['\ueadc','','\ueadd','\ueade'][a],offset,0,size)
 }
-const laneTint=[3,1,3,3,2,4,0,1,0]
+// Use unlit panels behind lane symbols, including in PBR and RTX.
+const laneTint=[0,0,0,0,0,0,0,1,0]
 function tintBands(e,vertical,pick){
  const n=vertical?e.h:e.w
  let band=''
@@ -625,9 +626,13 @@ function paint(d,e,n){
   e.face=directions.indexOf(original.getState('minecraft:cardinal_direction'))
   let a=original
   const simple=e.kind===5||e.kind===11
-  const state=simple?null:encoding[n]
+  e.diagonal=isSlanted(original,e.kind)
+  const state=simple?null:e.diagonal?[1,eightWayAspect(n),10]:encoding[n]
   const s=simple?n:e.kind===16?Math.floor(n/160):state[0]
-  if(a.getState('lds:s')!==s)a=a.withState('lds:s',s)
+  // A blinking column hides the glyph. With the lamp off only 1–3 remain visible.
+  // Keep the logical aspect for the caption and LED overlay.
+  const stored=e.kind===16&&s===4?0:s
+  if(a.getState('lds:s')!==stored)a=a.withState('lds:s',stored)
   if(!simple){
    const t=e.kind===16?Math.floor(n%160/10):state[1],u=e.kind===16?n%10:state[2]
    if(a.getState('lds:t')!==t)a=a.withState('lds:t',t)
@@ -742,8 +747,8 @@ function drainDigits(){
    for(const player of h.digits){
     try{
      if(player.isValid===false||player.dimension.id!==h.d.id)continue
-     const p=player.location,rtx=player.graphicsMode==='RayTraced'
-     now.push({player,d:h.d.id,p,rtx,eye:rtx?player.getHeadLocation?.()??p:p})
+     const p=player.location,mode=player.graphicsMode,rtx=mode==='RayTraced'
+     now.push({player,d:h.d.id,p,rtx,deferred:mode==='Deferred',eye:rtx?player.getHeadLocation?.()??p:p})
     }catch{}
    }
    const previous=h.digits
@@ -811,17 +816,17 @@ function setAudience(d,e,view,verified){
    e.pausedAt=system.currentTick
    unwatchGuide(e)
   }
-  if(e.clocks){
-   if(list.length){
-    refreshClock(e,Date.now())
-    const signs=e.clocks.some(c=>c.seconds)?secondSigns:minuteSigns
-    signs.add(e)
-   }else stopClock(e)
-  }
   if(e.animations){
    if(list.length)zoneBoards.add(e)
    else zoneBoards.delete(e)
   }
+ }
+ if(e.clocks){
+  if(list.length){
+   refreshClock(e,Date.now())
+   const signs=e.clocks.some(c=>c.seconds)?secondSigns:minuteSigns
+   signs.add(e)
+  }else stopClock(e)
  }
  for(const text of view.parts)showRow(text,list)
  view.audience=list
@@ -850,7 +855,8 @@ function audience(d,e,face,depth,range,prev,small,current){
  if(e.vm)e.inRange=false
  for(let k=0;k<list.length;k++){
   const v=list[k]
-  if(v.d!==d.id)continue
+  // Deferred renders emissive lamp geometry. Keep panel text, skip duplicate LED glyphs.
+  if(v.d!==d.id||(v.deferred&&range!==Infinity))continue
   const r2=dist(e,v.p)
   if(r2>range||range===Infinity&&r2>128*128)continue
   if(e.vm)e.inRange=true
@@ -895,8 +901,8 @@ function refreshFaces(players,verify=false){
  audienceDirty=false
  for(let i=0;i<players.length;i++){
   const player=players[i],p=player.location,d=player.dimension.id,v=viewers[i]
-  let eye=p,rtx=false
-  try{rtx=player.graphicsMode==='RayTraced';if(rtx)eye=player.getHeadLocation?.()??p}catch{}
+  let eye=p,rtx=false,deferred=false
+  try{const mode=player.graphicsMode;deferred=mode==='Deferred';rtx=mode==='RayTraced';if(rtx)eye=player.getHeadLocation?.()??p}catch{}
   let look=v?.look
   if(vmCells.size){
    let next
@@ -906,10 +912,10 @@ function refreshFaces(players,verify=false){
     if(v)v.look=look
    }
   }
-  if(v&&v.player===player&&v.d===d&&v.p.x===p.x&&v.p.z===p.z&&v.p.y===p.y&&v.eye.y===eye.y&&v.rtx===rtx)continue
+  if(v&&v.player===player&&v.d===d&&v.p.x===p.x&&v.p.z===p.z&&v.p.y===p.y&&v.eye.y===eye.y&&v.rtx===rtx&&v.deferred===deferred)continue
   if(!v||v.d!==d||(v.p.x>>4)!==(p.x>>4)||(v.p.z>>4)!==(p.z>>4))regroup=true
-  if(v){if(v.player!==player)v.only=undefined;v.player=player;v.p=p;v.d=d;v.eye=eye;v.rtx=rtx}
-  else viewers[i]={player,p,d,eye,rtx,look}
+  if(v){if(v.player!==player)v.only=undefined;v.player=player;v.p=p;v.d=d;v.eye=eye;v.rtx=rtx;v.deferred=deferred}
+  else viewers[i]={player,p,d,eye,rtx,deferred,look}
   changed=true
  }
  if(!changed){
@@ -983,7 +989,7 @@ function ledError(e,err){
 }
 function illuminate(d,e,n,box){
  if(e.kind===9||e.kind>=12&&e.kind!==16)return
- if(!n||!normals[e.face]||!nearLED(d,e)){clearLED(e);return}
+ if(e.diagonal||!n||!normals[e.face]||!nearLED(d,e)){clearLED(e);return}
  try{
   let host=e.led
   if(!host||host.face!==e.face){
@@ -1194,13 +1200,22 @@ function render(c,t){
   if(c.rev&&extras.size)for(const [e,j] of extras)if(j.c===c)cancelDigit(e)
   c.rev=(c.rev||0)+1
  }
- if(c.dirty&&!c.solar)crossing(c)
+ if(!c.solar&&c.eightWay===undefined)c.eightWay=toolMeta(c).eightWay??null
+ if(c.eightWay?.on&&!c.solar){
+  const partial=!c.dirty&&!c.mode&&t%2===1&&c.t===t-1
+  if(c.dirty||!c.approaches)indexApproaches(c)
+  c.dirty=false;c.t=t
+  return eightWayRender(c,t,partial)
+ }
+ if(c.dirty&&!c.solar){crossing(c);if(c.windowState?.owner!==c.plan)c.windowState=undefined}
  c.t=t;c.dirty=false
  const arr=c.frames??=new Uint16Array(8)
  const stamp2=profileUntil>=0?Date.now():0
  if(c.plan.smart&&c.mode===0){
   if(c.demand)c.urgent=demandFrame(c.plan,c.demand,t,arr)
   else{arr.fill(319);c.urgent=false}
+ }else if(c.plan.slots&&!c.mode){
+  c.urgent=windowFrame(c.plan,t,c.offset,arr,c.windowState??={})
  }else c.urgent=frame(c.plan,t,c.mode,c.offset,arr)
  if(stamp2)cost.phase+=Date.now()-stamp2
  if(c.solar){renderSolar(c,t,arr);watchBoundary(c,t);return}
@@ -1367,6 +1382,8 @@ async function fillPanel(p,b){
    if(!p.isValid||!p.hasTag('ldsignal.edit')||p.dimension.id!==d.id||dist(pos,p.location)>100)throw Error('请靠近补光灯后重新设置')
    const current=d.getBlock(pos)
    if(current?.typeId!==fillId)throw Error('补光灯已移除')
+   const state=current.permutation.getState(fillState)??0
+   if((state<3?0:state-2)!==(old<3?0:old-2))throw Error('补光模式已变更，请重新打开。')
    const selection=mode()
    setFill(current,selection)
    p.sendMessage('补光灯已设为'+['昼夜自动','常亮','常灭'][selection])
@@ -1486,15 +1503,20 @@ function vmDrain(){
   while(budget&&e.remaining){
    budget--
    const pos=vmTile(e,e.lightIndex)
+   // Skipped tiles consume a visit too. Otherwise a retained tile blocks all later jobs.
+   e.lightIndex=(e.lightIndex+1)%n
+   e.remaining--
    if(e.retired&&(e.retain&&vmContains(e.retain,pos)||vmAt(e.d,pos)))continue
    try{if(!vmPaintTile(e,pos,e.target))e.retryLight=true}
    catch{e.retryLight=true}
-   e.lightIndex=(e.lightIndex+1)%n
-   e.remaining--
   }
   if(e.retryLight)boardRevision=-1
   if(!e.remaining)vmJobs.delete(e)
-  if(!budget)break
+  if(!budget){
+   // A large or continuously changing screen must yield to the other screens.
+   if(e.remaining&&vmJobs.size>1){vmJobs.delete(e);vmJobs.add(e)}
+   break
+  }
  }
  if(!screens.size&&!live.size&&!wakeBoards.size&&!vmJobs.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
@@ -1502,7 +1524,18 @@ function vmDrain(){
 function vmBlackout(e,retain){
  if(retain&&vmContains(retain,e.p)&&vmContains(retain,vmTile(e,e.w*e.h-1)))return
  if(e.w*e.h>192){
-  const task={...e,retired:true,retain,lightIndex:0,remaining:e.w*e.h,target:0}
+  // vmRemainder keeps a full-width or full-height rectangle against one edge.
+  // Visit just the discarded strip and keep no references to old shapes or captions.
+  const {d,face,k}=e
+  let {p,w,h}=e
+  if(retain&&retain.h===h&&retain.w<w){
+   if(retain.p[k]===p[k])p=vmTile(e,retain.w)
+   w-=retain.w
+  }else if(retain&&retain.w===w&&retain.h<h){
+   if(retain.p.y===p.y)p=vmTile(e,w*retain.h)
+   h-=retain.h
+  }
+  const task={d,face,k,p,w,h,retired:true,retain,lightIndex:0,remaining:w*h,target:0}
   vmJobs.add(task);ensureTimer()
   return
  }
@@ -1523,11 +1556,12 @@ function vmSleep(e){
  clearText(e);vmLive.delete(e)
  if(!screens.size&&!live.size&&!wakeBoards.size&&!vmJobs.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
-function vmForget(e,replacement){
- if(e.id!==replacement?.id){
-  world.setDynamicProperty(e.id,undefined)
-  vmBlackout(e,replacement)
- }
+function vmForget(e){
+ world.setDynamicProperty(e.id,undefined)
+ vmRetire(e)
+}
+function vmRetire(e,replacement){
+ if(e.id!==replacement?.id)vmBlackout(e,replacement)
  vmSleep(e)
  const bucket=vmCells.get(e.cell)
  bucket?.delete(e)
@@ -1599,6 +1633,10 @@ function drawLanes(e,cfg){
  setAudience(e.d,e,e.panelView)
 }
 function vmRender(e,cfg){
+ if(cfg.style===10)return renderGuide(e,{type:9,parts:[{
+  source:4,weight:1,color:cfg.clock?.color??3,zoom:100,align:1,pad:5,
+  seconds:cfg.clock?.seconds??true,date:!!cfg.clock?.date,weekday:!!cfg.clock?.weekday
+ }]})
  if(cfg.style===8)return drawLanes(e,cfg)
  const combined=cfg.style===6&&e.w>=3*e.h&&cfg.rows[0]
  const reserved=combined?1.14*e.h:0
@@ -1618,7 +1656,7 @@ function vmRender(e,cfg){
  e.tint=undefined
  e.hue=style?([2,3,1,1,3,3,2,1][style]??2):color+1
  const tint=vmColors[e.hue-1]
- if(style===9)tintBands(e,false,()=>0)
+ if([1,2,4,5,9].includes(style))tintBands(e,false,()=>0)
  if(combined)tintBands(e,false,u=>u*e.w<reserved?1:e.hue)
  const longest=plan?plan.width??cols:Math.max(1,...lines.map(s=>Array.from(s).length))
  // Reserve symmetric room for the requested displacement, in local face coordinates.
@@ -1688,14 +1726,32 @@ function vmWake(e,config,level){
   }
  }catch(err){if(e.guide)console.warn("LD guide "+err);vmSleep(e)}
 }
-function vmSave(r,old,cfg){
- world.setDynamicProperty(r.id,JSON.stringify(cfg))
+function vmSave(r,old,cfg,part){
+ // When changing bounds, persist both new rectangles before retiring the original.
+ // These IDs must be unused. Roll back only records created by this operation.
+ if(old&&old.id!==r.id){
+  const created=[]
+  const add=(id,value)=>{
+   if(world.getDynamicProperty(id)!==undefined)throw Error('目标屏幕已变更，请重新打开。')
+   world.setDynamicProperty(id,JSON.stringify(value))
+   created.push(id)
+  }
+  try{
+   add(r.id,cfg)
+   if(part)add(part.r.id,part.cfg)
+   world.setDynamicProperty(old.id,undefined)
+  }catch(err){
+   for(const id of created)world.setDynamicProperty(id,undefined)
+   throw err
+  }
+ }else world.setDynamicProperty(r.id,JSON.stringify(cfg))
  if(old){
-  vmForget(old,r)
+  vmRetire(old,r)
   if(old.id===r.id){r.target=old.target;r.lastTint=old.lastTint}
  }
  vmIndex(r)
  vmWake(r,cfg)
+ if(part){vmIndex(part.r);vmWake(part.r,part.cfg)}
 }
 function vmRefresh(level){
  if(vmLive.size)level??=fillLevel()
@@ -1737,18 +1793,23 @@ function vmExtend(b){
   }
  }catch{} // A partial new row leaves the old display intact.
 }
-function vmRemove(e,p){
+function vmRemainder(e,p){
  // Preserve the message on the largest complete piece, never across a hole.
  const i=p[e.k]-e.p[e.k],j=p.y-e.p.y
  const [u,v,w,h]=[[0,0,i,e.h],[i+1,0,e.w-i-1,e.h],[0,0,e.w,j],[0,j+1,e.w,e.h-j-1]]
    .sort((a,b)=>b[2]*b[3]-a[2]*a[3])[0]
- if(!w||!h){vmForget(e);return}
+ if(!w||!h)return
  const q=vmTile(e,u+v*e.w)
- vmSave(vmRecord(e.d,q.x,q.y,q.z,w,h,e.face),e,JSON.parse(world.getDynamicProperty(e.id)))
+ return vmRecord(e.d,q.x,q.y,q.z,w,h,e.face)
+}
+function vmRemove(e,p){
+ const rest=vmRemainder(e,p)
+ if(rest)vmSave(rest,e,JSON.parse(world.getDynamicProperty(e.id)))
+ else vmForget(e)
 }
 // Manual bounds never enlarge automatic flood fill. Only one validation runs at once.
 let pendingPanel
-function panelSize(p,b){
+function panelSize(p,b,resume){
  const {f,r,old,cfg,button,number,flag}=boardForm(p,b,'手动扩展与模型')
  f.label('当前 '+r.w+' × '+r.h+'。先铺好同向矩形屏块，再填各边增加的格数。每边总长最多 128 格。')
  const along=r.k==='x'?['向西','向东']:['向北','向南']
@@ -1763,7 +1824,7 @@ function panelSize(p,b){
   const next={rows:['',''],...cfg,hidden:!model.getData(),lock:q.id!==r.id||cfg.lock}
   validatePanel(p,b.location,q,old,next)
  })
- button('返回',()=>nextForm(p,()=>vmPanel(p,b)))
+ button('返回',()=>nextForm(p,()=>vmPanel(p,b,resume)))
  return f.show()
 }
 function validatePanel(p,anchor,r,old,cfg){
@@ -1797,7 +1858,7 @@ function validatePanel(p,anchor,r,old,cfg){
 }
 
 
-function calibratePanel(p,b){
+function calibratePanel(p,b,resume){
  const {f,r,old,cfg,button}=boardForm(p,b,'文字居中微调')
  f.label('当前屏幕 '+r.w+' × '+r.h+'。正对屏幕查看，先确认两端属于同一块屏幕。')
  f.label('调整整屏文字和翻页。横滚、分区和图标位置不变。')
@@ -1808,22 +1869,82 @@ function calibratePanel(p,b){
   vmSave(r,old,{...cfg,centerSteps:centerSteps||undefined})
   p.sendMessage(centerSteps?'已向'+(centerSteps>0?'右':'左')+'调整 '+Math.abs(centerSteps)/4+'%。':'已恢复默认居中。')
  })
- button('返回',()=>nextForm(p,()=>vmPanel(p,b)))
+ button('返回',()=>nextForm(p,()=>vmPanel(p,b,resume)))
  return f.show()
 }
 const panelCopies=new Map()
+const panelPresets=['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道','左侧限速＋右侧提示','禁止驶入（红底白横杠）','国标车道指示牌','禁止驶入（黑底红圈红横杠）','时钟（北京时间）']
 function pastePanel(raw,cfg,r){
  const next=JSON.parse(raw)
- if((next.style===6||next.guide?.items?.some(s=>s.type===12))&&r.w<3*r.h)throw Error('限速组合需要宽高比至少 3∶1。')
+ if((next.guide?.enabled?next.guide.items.some(s=>s.type===12):next.style===6)&&r.w<3*r.h)throw Error('限速组合需要宽高比至少 3∶1。')
  for(const key of ['follow','hidden','lock','centerSteps'])next[key]=cfg[key]
+ next.enabled=cfg.enabled!==false
  if(JSON.stringify(next).length>10000)throw Error('内容过长，请精简模板。')
  return next
+}
+// DDUI 2.4 has no draggable list. Each click changes only the local form draft.
+// Snapshot the entire row before writing: a row may own hidden fields or a timed override.
+function orderEditor(f,name,{visible,watch=[],read,write,describe,vertical=true,open=false}){
+ const available=new ObservableBoolean(false),expanded=new ObservableBoolean(false)
+ const toggle=new ObservableBoolean(open,{clientWritable:true})
+ const cursor=new ObservableNumber(1,{clientWritable:true}),max=new ObservableNumber(2)
+ const first=new ObservableBoolean(true),last=new ObservableBoolean(false)
+ const before=new ObservableString(''),after=new ObservableString(''),top=new ObservableString('')
+ const preview=new ObservableString('')
+ let busy=false
+ function refresh(){
+  if(busy)return
+  const show=!visible||visible.getData()
+  const rows=show?read():[]
+  const n=rows.length,active=n>1&&toggle.getData()
+  available.setData(n>1)
+  expanded.setData(active)
+  if(!active)return
+  const y=typeof vertical==='boolean'?vertical:vertical.getData()
+  before.setData(y?'上移':'左移');after.setData(y?'下移':'右移');top.setData(y?'置顶':'移至最左')
+  const index=Math.max(1,Math.min(n,Math.round(cursor.getData())||1))
+  max.setData(n)
+  if(index!==cursor.getData())cursor.setData(index)
+  first.setData(index===1);last.setData(index===n)
+  const begin=Math.max(0,Math.min(n-5,index-3))
+  preview.setData(rows.slice(begin,begin+5).map((row,j)=>{
+   const i=begin+j
+   const value=String(describe(row,i)||'空白').replace(/[§\r\n]/g,' ')
+   const short=Array.from(value).slice(0,20).join('')
+   return (i+1===index?'§e▶ ':'§7')+(i+1)+'  '+short+(short!==value?'…':'')+'§r'
+  }).join('\n'))
+ }
+ function move(step){
+  if(busy||!expanded.getData())return
+  const rows=read(),i=cursor.getData()-1,j=step?i+step:0
+  if(!Number.isInteger(i)||i<0||i>=rows.length||j<0||j>=rows.length||i===j)return
+  rows.splice(j,0,rows.splice(i,1)[0])
+  busy=true
+  try{write(rows);cursor.setData(j+1)}finally{busy=false;refresh()}
+ }
+ if(!open)f.toggle('调整'+name+'顺序',toggle,{visible:available})
+ f.slider('移动'+name+' · 选择序号',cursor,1,max,{step:1,visible:expanded})
+ f.label(preview,{visible:expanded})
+ f.multiButtonRow([[-1,before,first],[1,after,last],[0,top,first]].map(([step,label,disabled])=>({
+  label,options:{disabled},onClick:()=>move(step)
+ })),{visible:expanded})
+ for(const v of [visible,toggle,cursor,...watch])v?.subscribe(refresh)
+ refresh()
+ return refresh
+}
+function orderFields(f,name,groups,options){
+ // Every row has the same schema. Set the source selector before its dependent values.
+ orderEditor(f,name,{
+  ...options,watch:[...groups.flat(),...(options.watch??[])],
+  read:()=>groups.slice(0,options.count?.()??groups.length).map(group=>group.map(v=>v.getData())),
+  write:rows=>rows.forEach((row,i)=>row.forEach((value,j)=>groups[i][j].setData(value)))
+ })
 }
 function plateFields(f,cfg,plate,variable){
  const initial=plateLayout(cfg)
  const count=dropdown(f,'国标车道数',Array.from({length:8},(_,i)=>(i+1)+' 车道'),initial.length-1,plate)
  const ink=dropdown(f,'车道图案颜色',['红','黄','绿','白','青','橙'],cfg.plateColor??3,plate)
- f.label('面对屏幕，从左到右设置。宽度均分，图案按每道宽高适配。',{visible:plate})
+ f.label('面对屏幕，从左到右设置。与同宽、同车道数的车道控制共用分界。',{visible:plate})
  const overrides=[]
  const picks=Array.from({length:8},(_,i)=>{
   const visible=new ObservableBoolean(false)
@@ -1838,33 +1959,52 @@ function plateFields(f,cfg,plate,variable){
   }
   return normal
  })
- return ()=>({plateLanes:picks.slice(0,count()+1).map(read=>read()),plateColor:ink(),overrides:variable?.getData()?overrides.slice(0,count()+1).map(read=>read()-1):undefined})
+ orderFields(f,'国标车道',picks.map((get,i)=>variable?[get.source,overrides[i].source]:[get.source]),{
+  visible:plate,vertical:false,watch:[count.source,...(variable?[variable]:[])],
+  count:()=>count.source.getData()+1,
+  describe:([id,alt])=>plateNames[id]+(variable?.getData()&&alt?' → '+plateNames[alt-1]:'')
+ })
+ const read=()=>({plateLanes:picks.slice(0,count()+1).map(read=>read()),plateColor:ink(),overrides:variable?.getData()?overrides.slice(0,count()+1).map(read=>read()-1):undefined})
+ read.sources=[count.source,ink.source,...picks.map(get=>get.source),...overrides.map(get=>get.source)]
+ return read
 }
-async function vmPanel(p,b){
+function checkBoardDraft(draft,r,old,raw){
+ if(!draft||draft.id!==r.id||draft.old!==old||draft.raw!==raw)throw Error('屏幕已变更，旧草稿未覆盖新内容。请重新打开。')
+}
+async function vmPanel(p,b,resume){
  const {r,old}=vmScan(b,true)
  const original=old?world.getDynamicProperty(old.id):undefined
+ if(resume)checkBoardDraft(resume,r,old,original)
  const cfg=original?JSON.parse(original):{}
  const f=new CustomForm(p,'电子情报板 · '+r.w+' × '+r.h)
  const flag=v=>new ObservableBoolean(v,{clientWritable:true})
+ const clockVisible=new ObservableBoolean(false),weekdayVisible=new ObservableBoolean(false)
+ const allowSync=new ObservableBoolean(true),showSync=new ObservableBoolean(false)
+ const seconds=flag(cfg.clock?.seconds??true),date=flag(!!cfg.clock?.date),weekday=flag(!!cfg.clock?.weekday)
  const plate=new ObservableBoolean(cfg.style===8)
  const choice=new ObservableNumber(cfg.style??0,{clientWritable:true})
  const style=()=>choice.getData()
  const multi=flag(!!cfg.pages),sync=flag(!!cfg.signal),full=flag(!!cfg.full)
  const text=new ObservableBoolean(false),more=new ObservableBoolean(false),playback=new ObservableBoolean(false)
  const colored=new ObservableBoolean(false),combined=new ObservableBoolean(false),speedLimit=new ObservableBoolean(false),play=new ObservableBoolean(false)
+ const fixed=flag(!!cfg.fixed)
  const motion=new ObservableNumber(cfg.mode??0,{clientWritable:true})
  const mode=()=>motion.getData()
  function refresh(){
+  clockVisible.setData(style()===10)
+  weekdayVisible.setData(style()===10&&date.getData())
+  allowSync.setData(style()!==10&&style()!==8)
+  showSync.setData(allowSync.getData()&&sync.getData())
   plate.setData(style()===8)
   text.setData(style()===0)
   combined.setData(style()===6)
   colored.setData(style()===0||style()===6)
   speedLimit.setData(style()===3||style()===6)
   more.setData(style()===0&&multi.getData())
-  playback.setData(style()===0||sync.getData())
-  play.setData(style()===6||playback.getData()&&(mode()!==0||more.getData()||full.getData()))
+  playback.setData(style()===0||showSync.getData())
+  play.setData(style()===6&&!fixed.getData()||playback.getData()&&(mode()!==0||more.getData()))
  }
- for(const state of [choice,multi,sync,motion,full])state.subscribe(refresh)
+ for(const state of [choice,multi,sync,motion,full,date,fixed])state.subscribe(refresh)
  refresh()
  const select=(name,v,items,visible)=>f.dropdown(name,v,items.map((label,value)=>({label,value})),visible?{visible}:{})
  function saveLock(value){
@@ -1872,29 +2012,32 @@ async function vmPanel(p,b){
   world.setDynamicProperty(old.id,JSON.stringify({...cfg,lock:value}))
   p.sendMessage(value?'已锁定整屏尺寸，保留原内容。':'已解除尺寸锁定，保留原内容。')
  }
- if(old)button(cfg.lock?'解锁整屏尺寸':'锁定整屏尺寸',()=>saveLock(!cfg.lock))
- if(cfg.guide?.enabled)f.label('智能模板正在显示。保存整屏保留模板，要改用普通内容请点「切换到普通整屏」。')
- if(old)button('复制已保存内容',()=>{
-  panelCopies.set(p.id,world.getDynamicProperty(old.id))
-  p.sendMessage('已复制。打开另一块屏即可粘贴，离线后清空。')
- })
- const clip=panelCopies.get(p.id)
- if(clip){
-  f.label('粘贴保留本屏尺寸、模型、居中微调和控制箱绑定。')
-  button(old?'粘贴并覆盖本屏内容':'粘贴到此屏',()=>{
-   if(panelCopies.get(p.id)!==clip)throw Error('剪贴板已变化，请重新打开。')
-   vmSave(r,old,pastePanel(clip,cfg,r))
-   p.sendMessage('已粘贴，可继续粘贴到其他屏。')
-  })
+ if(resume)f.label('已恢复未保存的整屏设置，请确认后保存。')
+ const boxInfo=cfg.follow&&readTool(toolboxKey(cfg.follow.id))
+ const linked=boxInfo?.uid&&boxInfo.uid===cfg.follow.uid
+ if(cfg.enabled===false)f.label('当前已关屏。打开「亮屏」并保存后恢复显示。')
+ if(cfg.follow){
+  const position=cfg.follow.id.split(':').pop().replace(/,/g,'，')
+  f.label(linked?'控制箱 · '+(boxInfo.name||position)+(boxInfo.notice?' · '+reportNames[boxInfo.notice]+'优先':''):'控制箱连接已失效，请重新选择。')
  }
- if(old)button('文字居中微调',()=>nextForm(p,()=>calibratePanel(p,b)))
- button('手动扩展与模型',()=>nextForm(p,()=>panelSize(p,b)))
- button('智能模板与轮播',()=>nextForm(p,()=>guideMenu(p,b)))
- button('设置道路路况',()=>nextForm(p,()=>roadMenu(p,b)))
- if(cfg.follow)f.label('联动控制箱　'+(readTool(toolboxKey(cfg.follow.id)).name||'')+' '+cfg.follow.id)
- button(cfg.follow?'更换控制箱':'连接控制箱',()=>nextForm(p,()=>chooseBoardBox(p,b)))
- if(cfg.follow)button('解除控制箱联动',()=>vmSave(r,old,{...cfg,follow:undefined}))
- select('屏幕显示',choice,['自定义文字','↓ 车道通行','× 车道关闭','限速','↙ 向左并道','↘ 向右并道','左侧限速＋右侧提示','禁止驶入（红底白横杠）','国标车道指示牌','禁止驶入（黑底红圈红横杠）'])
+ button(cfg.follow?'更换控制箱':'连接控制箱',()=>navigate(draft=>chooseBoardBox(p,b,draft)))
+ button('智能模板与轮播',()=>navigate(draft=>guideMenu(p,b,undefined,draft)))
+ if(old)button(cfg.lock?'解锁整屏尺寸':'锁定整屏尺寸',()=>saveLock(!cfg.lock))
+ if(cfg.guide?.enabled)f.label('当前使用智能模板。下方预设需点「切换到普通整屏并保存」才会生效。')
+ select('屏幕显示',choice,panelPresets)
+ f.toggle('显示秒',seconds,{visible:clockVisible})
+ f.toggle('显示日期（第二行）',date,{visible:clockVisible})
+ f.toggle('日期后显示星期',weekday,{visible:weekdayVisible})
+ const clockColor=dropdown(f,'时钟颜色',['红','黄','绿','白','青','橙'],cfg.clock?.color??3,clockVisible)
+ const example=new ObservableString('')
+ const clockPreview=()=>{
+  if(style()!==10)return
+  const ms=Date.now()
+  example.setData('北京时间预览　'+clockText(ms,seconds.getData())+(date.getData()?'\n'+dateText(beijingDay(ms),weekday.getData()):''))
+ }
+ for(const v of [choice,seconds,date,weekday])v.subscribe(clockPreview)
+ clockPreview()
+ f.label(example,{visible:clockVisible})
  const readPlate=plateFields(f,cfg,plate)
  const input=(name,initial,visible)=>{
   const v=new ObservableString(initial,{clientWritable:true})
@@ -1904,7 +2047,6 @@ async function vmPanel(p,b){
   return read
  }
  f.label('每行最多 128 字。只填一行时自动居中。',{visible:text})
- const fixed=flag(!!cfg.fixed)
  f.label('上行用作右侧提示。屏宽至少为高度的 3 倍。',{visible:combined})
  const top=input('上行',cfg.rows?.[0]??'',colored),bottom=input('下行',cfg.rows?.[1]??'',text)
  const preview=new ObservableString('')
@@ -1923,45 +2065,66 @@ async function vmPanel(p,b){
  f.toggle('添加轮播内容',multi,{visible:text})
  f.label('上面是第 1 屏。最多 5 屏，留空自动跳过。',{visible:more})
  const pages=Array.from({length:4},(_,i)=>[0,1].map(j=>input('第 '+(i+2)+' 屏 · '+(j?'下行':'上行'),cfg.pages?.[i]?.[j]??'',more)))
+ orderFields(f,'轮播页',[[top.source,bottom.source],...pages.map(pair=>pair.map(get=>get.source))],{
+  visible:more,describe:rows=>rows.filter(Boolean).join(' / ')
+ })
  select('播放方式',motion,['固定显示','向左滚动','向右滚动','向上滚动','向下滚动','翻页','闪烁'],playback)
  const speed=dropdown(f,'播放速度',['慢','正常','快'],cfg.speed??1,play)
  const hold=dropdown(f,'停留时间',['0 秒','1 秒','2 秒','3 秒','4 秒','5 秒'],cfg.hold??0,play)
  const loop=flag(cfg.loop??true)
  f.toggle('循环播放',loop,{visible:play})
- f.label('§b信号灯联动§r')
- f.toggle('按灯色切换字幕',sync)
- f.label(cfg.follow?'联动字幕优先显示。关闭联动后恢复上方内容。':'保存后，在控制箱选择「情报板联动」，再点这块屏。',{visible:sync})
- const group=dropdown(f,'跟随哪组灯',labels,cfg.signal?.group??0,sync)
- const signals=captions.map((msg,i)=>input(['红灯时显示','黄灯时显示','绿灯时显示'][i],cfg.signal?.texts[i]??msg,sync))
+ f.label('§b信号灯联动§r',{visible:allowSync})
+ f.toggle('按灯色切换字幕',sync,{visible:allowSync})
+ f.label(cfg.follow?'联动字幕优先显示。关闭联动后恢复上方内容。':'保存后，在控制箱选择「情报板联动」，再点这块屏。',{visible:showSync})
+ const group=dropdown(f,'跟随哪组灯',labels,cfg.signal?.group??0,showSync)
+ const signals=captions.map((msg,i)=>input(['红灯时显示','黄灯时显示','绿灯时显示'][i],cfg.signal?.texts[i]??msg,showSync))
  f.label('§b屏幕设置§r')
  const enabled=flag(cfg.enabled!==false),lock=flag(!!cfg.lock)
  f.toggle('亮屏（关闭后保留内容）',enabled)
  f.toggle('锁定尺寸，旁边的新屏单独设置',lock)
- function button(title,fn){
+ function button(title,fn,visible){
   f.button(title,()=>{
    try{
     if(!p.isValid||!p.hasTag('ldsignal.edit')||p.dimension.id!==r.d.id||dist(b.location,p.location)>100)throw Error('请靠近情报板后重试。')
     const current=r.d.getBlock(b.location)
-    if(current?.typeId!==vmType)throw Error('屏块已移除。')
+    if(!vmMatch(current,r.face))throw Error('屏块已移除或朝向已变更。')
     const now=vmScan(current,true)
     if(now.r.id!==r.id||now.old!==old||old&&world.getDynamicProperty(old.id)!==original)throw Error('屏幕已变更，请重新打开。')
     fn();f.close()
    }catch(err){p.sendMessage(String(err))}
-  })
+  },visible?{visible}:{})
  }
  const readStyles=textStyles(f,colored,cfg.styles,()=>style()===6?[top()]:[top(),bottom(),...(multi.getData()?pages.flat().map(get=>get()):[])],color,[top.source,bottom.source,color.source,multi,choice,...pages.flat().map(get=>get.source)])
  f.toggle('固定显示右侧提示（不滚动）',fixed,{visible:combined})
+ // Carry raw input only along this form's return path. Do not save, trim or validate
+ // unfinished fields, and never keep a player-wide draft after the form closes.
+ const controls=[choice,multi,sync,full,motion,seconds,date,weekday,clockColor.source,
+  top.source,bottom.source,limit.source,color.source,...pages.flat().map(get=>get.source),
+  speed.source,hold.source,loop,group.source,...signals.map(get=>get.source),
+  enabled,lock,fixed,...readPlate.sources,...readStyles.sources]
+ const initial=controls.map(v=>v.getData())
+ if(resume)resume.values.forEach((value,i)=>{
+  if(value!==initial[i])controls[i].setData(value)
+ })
+ function navigate(open){
+  const values=controls.map(v=>v.getData())
+  const draft=values.some((v,i)=>v!==initial[i])?{id:r.id,old,raw:original,values}:undefined
+  nextForm(p,()=>open(draft))
+ }
  function saveBoard(one=false,ordinary=false){
   if(!one&&!ordinary&&cfg.guide?.enabled){
-   if(enabled.getData()===(cfg.enabled!==false))return saveLock(lock.getData())
+   if(enabled.getData()===(cfg.enabled!==false)){
+    if(lock.getData()!==!!cfg.lock)return saveLock(lock.getData())
+    throw Error('仍在显示智能模板。要使用上方预设，请点「切换到普通整屏并保存」。')
+   }
    vmSave(r,old,{...cfg,lock:lock.getData(),enabled:enabled.getData()})
    return
   }
-  if(!Number.isInteger(style())||style()<0||style()>9||!Number.isInteger(mode())||mode()<0||mode()>6)throw Error('请重新选择显示内容和播放方式。')
-  const rows=style()===6?[hint(),'']:[top(),bottom()]
+  if(!Number.isInteger(style())||style()<0||style()>10||!Number.isInteger(mode())||mode()<0||mode()>6)throw Error('请重新选择显示内容和播放方式。')
+  const rows=style()===6?[hint(),cfg.rows?.[1]??'']:style()===0?[top(),bottom()]:cfg.rows??['','']
   if(style()===6&&(!hint()||one||r.w<3*r.h))throw Error('请填写提示，并选择宽度至少为高度 3 倍的整屏。')
-  const extra=multi.getData()?pages.map(pair=>pair.map(get=>get())):undefined
-  const signal=style()!==8&&sync.getData()?{group:group(),texts:signals.map(get=>get())}:undefined
+  const extra=style()!==0?cfg.pages:multi.getData()?pages.map(pair=>pair.map(get=>get())):undefined
+  const signal=showSync.getData()?{group:group(),texts:signals.map(get=>get())}:undefined
   if([...rows,...(extra?.flat()??[]),...(signal?.texts??[])].some(s=>Array.from(s).length>128||/[§\x00-\x1f]/.test(s)))throw Error('每行最多 128 字，请勿输入格式符或控制符。')
   if((style()===3||style()===6)&&!/^[1-9]\d?$|^1\d\d$/.test(limit()))throw Error('限速请填 1–199 的整数。')
   if(!style()&&!signal&&!extra?.flat().some(Boolean)&&!rows.some(Boolean)){
@@ -1969,20 +2132,63 @@ async function vmPanel(p,b){
    if(old&&!ordinary&&lock.getData()!==!!cfg.lock)return saveLock(lock.getData())
    throw Error('请先填写内容。原屏幕已保留，删除请点「清空整屏」。')
   }
-  const styles=readStyles()
+  const styles=colored.getData()?readStyles():cfg.styles
   const target=one?vmScan(b,false,true).r:r
-  if(one&&old)vmRemove(old,b.location)
-  vmSave(target,one?undefined:old,{centerSteps:one?undefined:cfg.centerSteps,hidden:cfg.hidden,styles,guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,rows,enabled:enabled.getData(),style:style(),art:cfg.art,...(style()===8?readPlate():{plateLanes:cfg.plateLanes,plateColor:cfg.plateColor}),fixed:fixed.getData(),limit:style()===3||style()===6?limit():cfg.limit??'100',color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()})
+  const next={
+   centerSteps:one?undefined:cfg.centerSteps,hidden:cfg.hidden,styles,
+   guide:cfg.guide?{...cfg.guide,enabled:false}:undefined,
+   full:full.getData(),pages:extra,signal,lock:one||lock.getData(),follow:cfg.follow,
+   rows,enabled:enabled.getData(),style:style(),art:cfg.art,
+   clock:style()===10?{
+    seconds:seconds.getData(),date:date.getData(),weekday:weekday.getData(),color:clockColor()
+   }:cfg.clock,
+   ...(style()===8?readPlate():{plateLanes:cfg.plateLanes,plateColor:cfg.plateColor}),
+   fixed:fixed.getData(),limit:style()===3||style()===6?limit():cfg.limit??'100',
+   color:color(),mode:mode(),speed:speed(),hold:hold(),loop:loop.getData()
+  }
+  if(JSON.stringify(next).length>10000)throw Error('内容过长，请精简文字或模板。')
+  if(one&&old)vmSave(vmRemainder(old,b.location),old,cfg,{r:target,cfg:next})
+  else vmSave(target,old,next)
   p.sendMessage('已保存 '+target.w+' × '+target.h+' 情报板。'+(signal&&!cfg.follow?'请在控制箱的情报板联动中点选此屏。':''))
  }
- button('保存整屏',()=>saveBoard())
- if(cfg.guide?.enabled)button('切换到普通整屏',()=>saveBoard(false,true))
+ if(cfg.guide?.enabled)button('切换到普通整屏并保存',()=>saveBoard(false,true))
+ button(cfg.guide?.enabled?'保存整屏亮屏与锁定（保留模板）':'保存整屏',()=>saveBoard())
  if(r.w*r.h>1){
-  if(old)f.label('单独设置此格后，原内容保留在剩余的最大矩形。')
+  if(old){
+   const rest=vmRemainder(old,b.location),lost=r.w*r.h-rest.w*rest.h-1
+   f.label('单独设置此格后，原内容保留在 '+rest.w+' × '+rest.h+' 屏。'+(lost?'另有 '+lost+' 格将清空显示。':'其余格全部保留。'))
+  }
   button('只设置点击的这一格',()=>saveBoard(true))
  }
 
- if(old)button('清空整屏',()=>vmForget(old))
+ f.label('§b屏幕工具§r · 以下操作使用已保存的内容。')
+ if(old)button('复制已保存内容',()=>{
+  panelCopies.set(p.id,world.getDynamicProperty(old.id))
+  p.sendMessage('已复制。打开另一块屏即可粘贴，离线后清空。')
+ })
+ const clip=panelCopies.get(p.id)
+ if(clip){
+  const source=JSON.parse(clip)
+  const summary=source.guide?.enabled?'智能模板 × '+source.guide.items.length:source.signal?'联动字幕':panelPresets[source.style??0]
+  f.label('剪贴板 · '+summary+'。'+(old?'将覆盖本屏内容和模板。':'')+'保留目标屏的亮屏状态、尺寸、锁定、模型、微调和控制箱。')
+  button(old?'粘贴并覆盖本屏内容':'粘贴到此屏',()=>{
+   if(panelCopies.get(p.id)!==clip)throw Error('剪贴板已变化，请重新打开。')
+   vmSave(r,old,pastePanel(clip,cfg,r))
+   p.sendMessage('已粘贴，可继续粘贴到其他屏。')
+  })
+ }
+ if(old)button('文字居中微调',()=>navigate(draft=>calibratePanel(p,b,draft)))
+ button('手动扩展与模型',()=>navigate(draft=>panelSize(p,b,draft)))
+ button('设置道路路况',()=>navigate(draft=>roadMenu(p,b,'',draft)))
+ if(cfg.follow)button('解除控制箱联动',()=>{
+  vmSave(r,old,{...cfg,follow:undefined});p.sendMessage('已解除控制箱联动，保留屏幕内容。')
+ })
+ if(old){
+  const confirm=new ObservableBoolean(false)
+  f.button('清空整屏',()=>confirm.setData(true))
+  f.label('将删除整屏内容、模板、尺寸锁定和控制箱连接。只想熄屏请关闭「亮屏」。',{visible:confirm})
+  button('确认清空整屏',()=>{vmForget(old);p.sendMessage('已清空整屏。')},confirm)
+ }
  f.button('取消',()=>f.close())
  await f.show()
 }
@@ -2176,9 +2382,9 @@ function controllerAt(b){
  const d=b.dimension,p=b.location,id=key(d,p)
  expand(section(d,p),d,p,0)
  if(!boxes.has(id)){
-  const solar=b.typeId===solarId,plan=sharedPlan(DEFAULT)
+  const solar=b.typeId===solarId,pattern=solar?DEFAULT:windowPreset(),plan=sharedPlan(pattern)
   const offset=solar?(plan.total-Math.floor(half()/2)%plan.total)%plan.total:0
-  register({d,p,solar,large:b.typeId===cabinetTypes[1],mode:0,pattern:DEFAULT,plan,extended:true,offset,list:[]})
+  register({d,p,solar,large:b.typeId===cabinetTypes[1],mode:0,pattern,plan,extended:true,offset,list:[]})
  }
  const c=boxes.get(id)
  wake(c)
@@ -2199,6 +2405,48 @@ function rememberPlace(e){
  const uid=e.player.id
  clicks.set(uid,hit)
  system.run(()=>{if(clicks.get(uid)===hit)clicks.delete(uid)})
+}
+const compass8=['北','西北','西','西南','南','东南','东','东北']
+const modelHeads=[0,1,2,3,4,5,7,8,11]
+const rods=['lds:pole','lds:arm_x','lds:led_pole','lds:led_arm']
+function isSlanted(a,k){
+ if(!modelHeads.includes(k))return false
+ if(k===5||k===11)return !!a.getState('lds:diagonal')
+ return a.getState('lds:s')===1&&a.getState('lds:u')===10&&a.getState('lds:t')<=3
+}
+function modelAngle(a,k){
+ return 2*Math.max(0,directions.indexOf(a.getState(vmDir)))+Number(isSlanted(a,k))
+}
+function setHeadAngle(b,k,angle){
+ const d=b.dimension,pos=b.location,c=ownerAt(d,pos),e=deviceAt(c,pos)
+ const diagonal=!!(angle%2),a=b.permutation
+ let next=a.withState(vmDir,directions[angle>>1])
+ if(k===5||k===11)next=next.withState('lds:diagonal',diagonal)
+ else if(isSlanted(a,k)!==diagonal){
+  const t=a.getState('lds:t')??0,u=a.getState('lds:u')??0
+  const color=diagonal?(u===10?(t<=3?t:0):t||u?(a.getState('lds:s')?3:1):0):t
+  next=next.withState('lds:s',Number(diagonal)).withState('lds:t',color).withState('lds:u',color||diagonal?10:0)
+ }
+ b.setPermutation(next)
+ if(e){
+  forgetAspect(e)
+  c.dirty=true
+  render(c,half())
+ }
+}
+function turnSupport(b){
+ const a=b.permutation,id=b.typeId
+ const arm=id==='lds:arm_x',strip=id==='lds:led_arm'
+ const slant=strip?a.getState('lds:join')===4:!!a.getState('lds:diagonal')
+ let next=strip?a.withState('lds:join',slant?0:4):a.withState('lds:diagonal',!slant)
+ if(slant&&arm)next=next.withState('lds:ns',!a.getState('lds:ns'))
+ if(slant&&id.startsWith('lds:led_'))next=next.withState(vmDir,directions[(directions.indexOf(a.getState(vmDir))+1)%4])
+ b.setPermutation(next)
+ if(strip&&slant){
+  const [nx,nz]=normals[directions.indexOf(next.getState(vmDir))]
+  const pole=s=>['lds:pole','lds:led_pole'].includes(b.dimension.getBlock({x:b.location.x+s*nz,y:b.location.y,z:b.location.z-s*nx})?.typeId)
+  b.setPermutation(next.withState('lds:join',Number(pole(-1))+2*Number(pole(1))))
+ }
 }
 function orient(b,face){
  const state='minecraft:cardinal_direction'
@@ -2231,6 +2479,7 @@ function joinArms(d,pos,placed){
  const arm='lds:led_arm',faceOf=b=>directions.indexOf(b.permutation.getState(vmDir))
  const get=(x,z)=>{try{return d.getBlock({x,y:pos.y,z})}catch{}}
  function update(b){
+  if(b.permutation.getState('lds:join')===4)return
   const face=faceOf(b)
   if(face<0)return
   const [nx,nz]=normals[face],{x,z}=b.location
@@ -2375,6 +2624,7 @@ async function devicePanel(p,b,chosen=null,draft=null){
  if(kind<0)return
  nearby(d,pos,72)
  const source=ownerAt(d,pos),item=deviceAt(source,pos)
+ const snapshot=item&&[item.group,item.pole,item.show,item.single,item.len].join('|')
  const desired=chosen||source
  const options=candidates(d,pos).sort((a,b)=>Number(b===desired)-Number(a===desired)).slice(0,12)
  const face=Math.max(0,directions.indexOf(b.permutation.getState('minecraft:cardinal_direction')))
@@ -2386,11 +2636,22 @@ async function devicePanel(p,b,chosen=null,draft=null){
   f.label('仅供查看，请联系路口管理员。')
   return await f.show()
  }
+ const rotatable=modelHeads.includes(kind),initialAngle=rotatable?modelAngle(b.permutation,kind):0
+ if(kind===12||kind===13)f.button('旋转 45°',()=>{
+  const block=d.getBlock(pos)
+  if(p.isValid&&p.hasTag('ldsignal.edit')&&p.dimension.id===d.id&&dist(p.location,pos)<=100&&block?.typeId===kinds[kind])turnSupport(block)
+  f.close()
+ })
+ if(source&&!source.solar&&eightWayKinds.includes(kind))f.button('八向路口 · 设置进口',()=>{
+  f.close()
+  nextForm(p,()=>eightWayMenu(p,b))
+ })
  const show=new ObservableBoolean(initialShow,{clientWritable:true})
  if(kind===10)f.label('右键申请，潜行右键设置。感应过街至少需要一个同向按钮，固定简易配时无需申请。')
  if(kind===11)f.label('横线停车，圆点过渡。选择直行、左转或右转通道，放行时显示对应的白线。')
  if(kind>=12&&kind<16)f.label('同向连续铺设自动合并。设置和解绑作用于整段（'+(item?.len??1)+' 格）。朝向由放置方向决定。')
  f.toggle(kind===16?'显示行人读秒':kind>=12?'启用灯带或地灯':kind===11?'启用电车信号':kind===10?'启用按键过街':kind===5?'绿灯时交替迈步':kind===9?'开启提示屏':kind===6?'显示剩余秒数':'显示倒计时',show)
+ const original=world.getDynamicProperty(displayKey(d,pos))
  const local=settingsAt(d,pos)
  const single=new ObservableBoolean(!!(draft?.single??item?.single??local.single),{clientWritable:true})
  if(hasDigits(kind))f.toggle('仅最后 9 秒显示',single)
@@ -2406,7 +2667,7 @@ async function devicePanel(p,b,chosen=null,draft=null){
   }
   scroll=new ObservableBoolean(prefs.scroll??false,{clientWritable:true})
   f.toggle('向上滚动字幕',scroll)
-  columnSpeed=dropdown(f,'滚动速度',['慢','正常','快'],prefs.speed??1)
+  columnSpeed=dropdown(f,'滚动速度',['慢','正常','快'],prefs.speed??1,scroll)
  }
  if(kind===9){
   f.label('字幕仅在屏幕正面显示。若朝向不对，可展开下方方向设置。')
@@ -2423,17 +2684,27 @@ async function devicePanel(p,b,chosen=null,draft=null){
   for(const [i,label] of ['红灯','黄灯','绿灯'].entries()){
    const [mode,speed,hold,loop]=(draft?.motion??local.motion)?.[i]??[0,1,0,true]
    const m=dropdown(f,label+' · 显示方式',['静态','向左','向右','向上','向下','翻页','闪烁'],mode)
-   const s=dropdown(f,label+' · 速度',['慢','正常','快'],speed)
-   const h=dropdown(f,label+' · 首尾额外停留',['0 秒','1 秒','2 秒','3 秒','4 秒','5 秒'],hold)
+   const moving=new ObservableBoolean(mode!==0)
+   m.source.subscribe(()=>moving.setData(m.source.getData()!==0))
+   const s=dropdown(f,label+' · 速度',['慢','正常','快'],speed,moving)
+   const h=dropdown(f,label+' · 首尾额外停留',['0 秒','1 秒','2 秒','3 秒','4 秒','5 秒'],hold,moving)
    const l=new ObservableBoolean(loop,{clientWritable:true})
-   f.toggle(label+' · 循环播放',l)
+   f.toggle(label+' · 循环播放',l,{visible:moving})
    controls.push(()=>[m(),s(),h(),l.getData()])
   }
  }
- const boxChoice=options.length>1?dropdown(f,'连接到',options.map(c=>cabinetName(c)+' · '+Math.round(Math.sqrt(dist(c.p,pos)))+' 格 · '+coords(c.p)),0):()=>0
+ const names=options.map(c=>(toolMeta(c).name||cabinetName(c))+' · '+Math.round(Math.sqrt(dist(c.p,pos)))+' 格 · '+coords(c.p))
+ if(names.length===1)f.label('控制箱 · '+names[0])
+ const boxChoice=names.length>1?dropdown(f,'连接到',names,0):()=>0
  const more=new ObservableBoolean(false,{clientWritable:true})
- f.toggle(kind>=12&&kind<16?'调整整段分组':'调整方向和灯杆分组',more)
- const direction=kind>=12&&kind<16?()=>face:dropdown(f,'灯面朝向',['北','西','南','东'],draft?.direction??face,more)
+ const angle=rotatable?dropdown(f,'灯面朝向',compass8,draft?.angle??initialAngle):null
+ if(angle)f.button('只改朝向',()=>{
+  const block=d.getBlock(pos)
+  if(p.isValid&&p.hasTag('ldsignal.edit')&&p.dimension.id===d.id&&dist(p.location,pos)<=100&&block?.typeId===kinds[kind])setHeadAngle(block,kind,angle())
+  f.close()
+ })
+ f.toggle(kind>=12&&kind<16?'调整整段分组':rotatable?'调整信号分组':'调整方向和灯杆分组',more)
+ const direction=angle?()=>angle()>>1:kind>=12&&kind<16?()=>face:dropdown(f,'灯面朝向',['北','西','南','东'],draft?.direction??face,more)
  const choice=draft?.group??item?.group??-1
  const walk=kind===10||kind===16?dropdown(f,'过街方向',['自动匹配',labels[3],labels[7]],[-1,3,7].indexOf(choice),more):null
  const channel=walk?()=>[0,4,8][walk()]:dropdown(f,kind===6||kind===9?'跟随哪组灯':'和哪组灯同步',['按朝向和灯型自动选择',...labels],(draft?.group??item?.group??-1)+1,more)
@@ -2443,7 +2714,7 @@ async function devicePanel(p,b,chosen=null,draft=null){
  const values=()=>{
   const n=Number(pole.getData()),dir=direction()
   if(!Number.isInteger(n)||n<1||n>99)throw Error('灯杆编号请填 1–99')
-  const group=channel()===0||(dir!==face&&item&&channel()===item.group+1)?bestGroup(options[boxChoice()],b,kind,dir):channel()-1
+  const group=channel()===0||(!angle&&dir!==face&&item&&channel()===item.group+1)?bestGroup(options[boxChoice()],b,kind,dir):channel()-1
   const motion=controls.map(read=>read())
   const messages=lines.map((pair,i)=>{
    const rows=pair.map(v=>v.getData().trim()).filter(Boolean)
@@ -2460,14 +2731,14 @@ async function devicePanel(p,b,chosen=null,draft=null){
    return captionRows(rows.join('\n')).join('\n')
   })
   if(kind===16)messages.splice(1,0,'')
-  return {pole:n,group,show:show.getData(),kind,direction:dir,single:single.getData(),captions:messages,motion,scroll:scroll?.getData(),speed:columnSpeed?.(),timerFilter:filter?.()}
+  return {pole:n,group,show:show.getData(),kind,direction:dir,angle:angle?.(),single:single.getData(),captions:messages,motion,scroll:scroll?.getData(),speed:columnSpeed?.(),timerFilter:filter?.()}
  }
  function button(label,fn){
   f.button(label,()=>{
    try{
     if(!p.isValid||!p.hasTag('ldsignal.edit')||p.dimension.id!==d.id||dist(pos,p.location)>(chosen?82:10)**2)throw Error('请靠近设备后重新打开')
     const block=d.getBlock(pos)
-    if(block?.typeId!==kinds[kind]||deviceAt(ownerAt(d,pos),pos)!==item)throw Error('设备已变更，请重新打开')
+    if(block?.typeId!==kinds[kind]||deviceAt(ownerAt(d,pos),pos)!==item||item&&snapshot!==[item.group,item.pole,item.show,item.single,item.len].join('|')||world.getDynamicProperty(displayKey(d,pos))!==original||Math.max(0,directions.indexOf(block.permutation.getState(vmDir)))!==face)throw Error('设备已变更，请重新打开')
     fn(block,values());f.close()
    }catch(err){p.sendMessage(String(err))}
   })
@@ -2480,11 +2751,13 @@ async function devicePanel(p,b,chosen=null,draft=null){
   try{
    world.setDynamicProperty(displayKey(d,pos),kind===16?JSON.stringify({single:data.single,captions:data.captions,scroll:data.scroll,speed:data.speed}):
     kind===6&&data.timerFilter?JSON.stringify({timerFilter:data.timerFilter,single:data.single}):kind===9?JSON.stringify({captions:data.captions,motion:data.motion.some(m=>m[0])?data.motion:undefined}):data.single?'{"single":true}':undefined)
-   if(kind<12||kind===16)orient(block,data.direction)
+   if(angle)setHeadAngle(block,kind,data.angle)
+   else if(kind<12||kind===16)orient(block,data.direction)
    link(d,pos,kind,next,data)
   }catch(err){
    world.setDynamicProperty(displayKey(d,pos),previous)
-   if(face>=0)orient(block,face)
+   if(angle)setHeadAngle(block,kind,initialAngle)
+   else if(face>=0)orient(block,face)
    throw err
   }
   p.sendMessage(next?'已保存 · '+labels[data.group]+' · '+modes[next.mode]:'已保存，等待连接控制箱')
@@ -2548,7 +2821,7 @@ function syncSignals(c){
   if(e.guide){
    if(e.pausedAt!==undefined)continue
    const s=e.guide.items[e.slot]
-   if(s.type===2||s.type===5||s.type===6||s.type===9&&s.parts.some(p=>p.source===1))guideQueue.add(e)
+   if(s.controls?.some(c=>c?.mode===2)||s.type===2||s.type===5||s.type===6||s.type===9&&s.parts.some(p=>p.source===1))guideQueue.add(e)
    continue
   }
   const cfg=e.signalConfig
@@ -2594,6 +2867,11 @@ function inspectTiming(c,s){
  }
  return timingReport(compile(s.pattern),s.shape,heads)
 }
+// Existing standard patterns and explicitly paired S1 plans keep their warning workflow.
+function explicitReview(plan,pattern){
+ const [a,b]=plan.rows
+ return plan.rows.some(r=>r.pair)||pattern===teeTiming||!!b&&pattern===standard(a.green,b.green)
+}
 function commitTiming(c,s,m,extra={}){
  const previous=settingsOf(c,m),before=c.plan
  const next={...m,...extra,shape:s.shape}
@@ -2602,6 +2880,8 @@ function commitTiming(c,s,m,extra={}){
  }
  if(next.uid)next.notice=next.override||s.mode
  const plan=sharedPlan(s.pattern)
+ if(m.eightWay?.on&&s.pattern!==c.pattern)throw Error('请先退出八向试验，再更换配时。')
+ if(!s.mode&&(plan.slots||s.pattern!==c.pattern)&&!explicitReview(plan,s.pattern)&&inspectTiming(c,s).risks.length)throw Error('配时冲突，请先修改放行时间。')
  if(plan.smart&&s.mode===0){
   const error=crossingHeads(c,plan,true)
   if(error)throw Error(error)
@@ -2620,7 +2900,7 @@ function commitTiming(c,s,m,extra={}){
  render(c,half())
  if(next.uid&&(m.notice!==next.notice||extra.wave))notifyBoards(c.id)
 }
-function editor(p,c,title){
+function editor(p,c,title,anchor=c.p){
  const f=new CustomForm(p,title),snapshot=stamp(c),key=toolboxKey(c.id),raw=world.getDynamicProperty(key)
  const m=JSON.parse(raw||'{}')
  const field=(name,value)=>{
@@ -2630,7 +2910,7 @@ function editor(p,c,title){
  }
  const button=(name,fn)=>f.button(name,()=>{
   try{
-   if(!p.isValid||!p.hasTag('ldsignal.edit')||p.dimension.id!==c.d.id||dist(p.location,c.p)>100||!validBox(c)||!c.list)throw Error('请靠近控制箱重新打开。')
+   if(!p.isValid||!p.hasTag('ldsignal.edit')||p.dimension.id!==c.d.id||dist(p.location,anchor)>100||!validBox(c)||!c.list)throw Error('请靠近控制箱重新打开。')
    if(snapshot!==stamp(c)||raw!==world.getDynamicProperty(key))throw Error('路口已变更，请重新打开。')
    fn();f.close()
   }catch(err){p.sendMessage(String(err))}
@@ -2642,7 +2922,48 @@ function nextForm(p,show){
 }
 const simpleKinds=['人行横道','十字路口','丁字路口','单向道路','自定义路口','铁路道口']
 function planName(plan){
+ if(plan.slots?.length>1)return '北京时间分时 · '+plan.slots.length+' 套周期'
  return plan.smart?(plan.fallback?'按键优先 · 定时放行':'感应过街 · 无人申请时车行常绿'):plan.total+' 秒一轮'
+}
+function windowMenu(p,c){
+ const {f,button,m}=editor(p,c,'独立放行与分时配时')
+ const old=settingsOf(c,m)
+ const edit=(pattern,shape)=>nextForm(p,()=>windowEdit(p,c,{...old,pattern,shape}))
+ if(c.plan.slots)button('修改当前时段和灯组',()=>edit(c.pattern,old.shape))
+ const shape=dropdown(f,'路口布局',junctions.slice(0,5),old.shape<5?old.shape:0)
+ const major=dropdown(f,'道路等级',['同等级','南北主干道','东西主干道'],0)
+ f.label('丁字路口自动沿贯通道路放行直行，支路仅放转向。')
+ for(const daily of [false,true])button(daily?'早高峰、平峰、晚高峰、夜间':'全天统一方案',()=>{
+  const id=shape(),axis=id?(id%2?1:0):major()-1
+  edit(windowPreset(id,axis,daily),id)
+ })
+ button('返回控制箱',()=>nextForm(p,()=>panel(p,c)))
+ return f.show()
+}
+function windowEdit(p,c,s){
+ const {f,button,field}=editor(p,c,'灯组绿灯起止秒数')
+ f.label(junctions[s.shape]+' · 北京时间，每日循环。时段到点后走完当前周期再切换。空白方案不参与。')
+ f.label('南北 A直行 B左转 C右转 D行人，东西 E直行 F左转 G右转 H行人。')
+ f.label('斜杠 / 分隔相位，每段从 0 秒起算。A0-28 D0-18 C20-28 表示直行 28 秒，行人先走 18 秒，间隔 2 秒再放右转。')
+ f.label('每组至少 4 秒，结束不超过 159 秒。末 3 秒绿闪，机动车另加 3 秒黄灯，冲突方向间隔至少 2 秒。')
+ const entries=s.pattern.slice(3).split(';')
+ const fields=['早高峰','平峰','晚高峰','夜间'].map((label,i)=>{
+  const [time,data]=entries[i]?.split('=')??[['07:00','09:00','17:00','19:00'][i],'']
+  const start=field((entries.length===1?'时段 '+(i+1):label)+' · 起始时刻',time)
+  const rows=field('相位方案 '+(i+1),data)
+  return ()=>rows()?start()+'='+rows().toUpperCase():''
+ })
+ const shift=field('周期偏移秒数 0–1979',s.offset)
+ const mode=dropdown(f,'应用后模式',modes,s.mode)
+ button('预览并检查',()=>{
+  const pattern='W1:'+fields.map(read=>read()).filter(Boolean).join(';')
+  compile(pattern)
+  if(!/^\d{1,4}$/.test(shift())||+shift()>1979)throw Error('偏移范围 0–1979 秒。')
+  const draft={...s,mode:mode(),offset:+shift(),pattern}
+  nextForm(p,()=>previewTiming(p,c,draft,'',{},()=>windowEdit(p,c,draft)))
+ })
+ button('取消并返回',()=>nextForm(p,()=>windowMenu(p,c)))
+ return f.show()
 }
 function chooseSimple(p,c){
  const {f,button}=editor(p,c,'选择路口类型')
@@ -2712,11 +3033,17 @@ function easyForm(p,c,k,draft){
   if(k===2){
    const missing=dropdown(f,'哪一侧没有道路？',['北侧','东侧','南侧','西侧'],old.shape>=1&&old.shape<=4?old.shape-1:0)
    shape=()=>missing()+1
+   shape.source=missing.source
+   if(!v)f.label('更改缺口会重设直行和支路转向开关。')
   }
+  if(k===1||k===2)button('按布局生成直行、行人和右转错时方案',()=>{
+   const id=shape()
+   nextForm(p,()=>windowEdit(p,c,{...old,shape:id,pattern:windowPreset(id),mode:auto.getData()?0:2}))
+  })
   const dir=k===3?dropdown(f,'行车方向',['南北','东西'],v?.[1]??1):()=>0
   const paired=k!==5&&switches('直左同时放行',v?.[16]===64)
   if(paired)f.label('已开启的左转灯跟随同向直行，不再单独放行。关闭后恢复左转秒数。请核对对向来车。',{visible:paired})
-  const inputs=[]
+  const inputs=[],switchesByGroup=[]
   for(let g=0;g<8;g++){
    if(k===3&&g>=4)break
    if(k===5&&g%4!==0)continue
@@ -2731,6 +3058,7 @@ function easyForm(p,c,k,draft){
     const refresh=()=>visible.setData(on.getData()&&!paired.getData())
     on.subscribe(refresh);paired.subscribe(refresh);refresh()
    }
+   switchesByGroup[g]=on
    const n=green(name+'绿灯',initial,visible)
    inputs[g]=()=>{
     if(!on.getData())return 0
@@ -2740,10 +3068,60 @@ function easyForm(p,c,k,draft){
     return n()
    }
   }
+  if(k===2){
+   const reset=()=>{
+    const branch=shape()%2?0:4
+    for(const g of [0,1,2,4,5,6])switchesByGroup[g].setData(g%4===0?g!==branch:(g>>2)===(branch>>2))
+   }
+   shape.source.subscribe(reset)
+   if(!v)reset()
+  }
+  // Store channel IDs, never seconds or the current position of a switch.
+  // Keep disabled channels in the permutation so re-enabling a light is reversible.
+  const channel=(g,axis)=>k===3?(g===3?7-axis*4:g+axis*4):g
+  let axis=k===3?dir():0
+  const defaultOrder=()=>Array.from({length:8},(_,i)=>i)
+  let order=v?.length===25?v.slice(17):defaultOrder()
+  const reordered=()=>order.some((id,i)=>id!==i)
+  const canReset=new ObservableBoolean(reordered())
+  if(k===3)dir.source.subscribe(()=>{
+   const next=dir.source.getData()
+   if(next!==axis&&reordered())order=order.map(id=>id^4)
+   canReset.setData(reordered())
+   axis=next
+  })
+  function active(id){
+   const g=switchesByGroup.findIndex((on,i)=>on&&channel(i,axis)===id)
+   return g>=0&&switchesByGroup[g].getData()&&!(g%4===1&&paired&&paired.getData())
+  }
+  const refreshOrder=orderEditor(f,'放行阶段',{
+   watch:[...switchesByGroup.filter(Boolean),...(paired?[paired]:[]),...(k===3?[dir.source]:[])],
+   read:()=>order.filter(active),
+   write:rows=>{
+    let n=0
+    order=order.map(id=>active(id)?rows[n++]:id)
+    if(paired&&paired.getData()){
+     for(const g of [0,4]){
+      if(!active(g)||!switchesByGroup[k===3?1:g+1]?.getData())continue
+      order.splice(order.indexOf(g+1),1)
+      order.splice(order.indexOf(g)+1,0,g+1)
+     }
+    }
+    canReset.setData(reordered())
+   },
+   describe:id=>labels[id]+(id%4===0&&paired&&paired.getData()&&switchesByGroup[k===3?1:id+1]?.getData()?'＋左转':'')
+  })
+  f.button('恢复默认放行顺序',()=>{
+   order=defaultOrder()
+   canReset.setData(false)
+   refreshOrder()
+  },{visible:canReset})
   read=()=>{
    const a=Array(8).fill(0),axis=dir()
-   inputs.forEach((get,g)=>{a[k===3?(g===3?7-axis*4:g+axis*4):g]=get()})
-   return [k,axis,...a,...gaps(),15,5,15,paired&&paired.getData()?64:0]
+   inputs.forEach((get,g)=>{a[channel(g,axis)]=get()})
+   const data=[k,axis,...a,...gaps(),15,5,15,paired&&paired.getData()?64:0]
+   if(reordered())data.push(...order)
+   return data
   }
  }
  const more=switches('调整黄灯、全红和绿闪',false)
@@ -2781,6 +3159,7 @@ function previewTiming(p,c,s,reason='',extra={},back){
  f.label((plan.simple?simpleKinds[plan.simple[0]]:junctions[s.shape])+' · '+modes[s.mode]+(plan.smart?'':' · 偏移 '+s.offset+' 秒'))
  if(reason)f.label(reason)
  if(plan.simple)explainSimple(f,plan)
+ else if(plan.slots)f.label('北京时间 · 每段列出周期内绿灯起止秒数，机动车黄灯 3 秒，清空至少 2 秒。')
  else f.label('按自动模式列出绿灯。每段后有 3 秒黄灯和 2 秒全红，行人按钮按申请放行。')
  if(!plan.simple)for(const line of lines)f.label(line)
  const blocked=plan.smart&&s.mode===0&&crossingHeads(c,plan,true)
@@ -2790,7 +3169,9 @@ function previewTiming(p,c,s,reason='',extra={},back){
  for(const t of notes.slice(0,10))f.label('§e提示 · '+t)
  if(notes.length>10)button('查看其余提示',()=>nextForm(p,()=>showChecks(p,c,notes,()=>previewTiming(p,c,s,reason,extra,back))))
  f.label('仅检查本箱记录与灯面方向。特殊车道和未接入的设备需现场核对。')
- if(!blocked)button(risks.length?'确认冲突提示并应用':'确认应用',()=>{
+ const unsafe=risks.length&&!explicitReview(plan,s.pattern)
+ if(unsafe)f.label('§c检测到放行冲突，请修改后再应用。')
+ if(!blocked&&!unsafe)button(risks.length?'确认冲突提示并应用':'确认应用',()=>{
   commitTiming(c,s,m,extra)
   p.sendMessage('已应用 · '+modes[s.mode]+' · '+planName(plan))
  })
@@ -2826,6 +3207,7 @@ function timingTools(p,c){
  button('设置主干道绿波',()=>nextForm(p,()=>wavePanel(p,c)))
  button('情报板联动',()=>nextForm(p,()=>noticePanel(p,c)))
  if(m.history?.length)button('恢复以前的配时',()=>nextForm(p,()=>historyPanel(p,c)))
+ button('返回控制箱',()=>nextForm(p,()=>panel(p,c)))
  return f.show()
 }
 function storeTemplate(p,c,s){
@@ -2847,7 +3229,9 @@ function templatesPanel(p,c){
  const {f,m,button}=editor(p,c,'粘贴配时')
  const saved=readTool(templateKey,[]),copy=timingCopies.get(p.id)
  const options=[...(copy?[{...copy,name:'刚复制的配时'}]:[]),...saved,
-  {name:'标准十字',pattern:DEFAULT,shape:0},{name:'标准丁字（北侧无路）',pattern:teeTiming,shape:1}]
+  {name:'标准十字',pattern:windowPreset(),shape:0},{name:'标准丁字（北侧无路）',pattern:windowPreset(1),shape:1},
+  {name:'南北主干道',pattern:windowPreset(0,0),shape:0},{name:'东西主干道',pattern:windowPreset(0,1),shape:0},
+  {name:'旧版十字',pattern:DEFAULT,shape:0},{name:'旧版丁字',pattern:teeTiming,shape:1}]
  const pick=dropdown(f,'使用方案',options.map(t=>t.name+' · '+planName(compile(t.pattern))),0)
  const angle=dropdown(f,'顺时针旋转',['不旋转','90°','180°','270°'],0)
  f.label('旋转只交换南北、东西通道并转动缺口，保留本箱灯具、运行模式和偏移。')
@@ -2857,7 +3241,23 @@ function templatesPanel(p,c){
   if(compile(s.pattern).smart)s.offset=0
   nextForm(p,()=>previewTiming(p,c,s,src.name+' · 顺时针 '+turns*90+'°',{},()=>templatesPanel(p,c)))
  })
+ if(saved.length>1)button('调整常用模板顺序',()=>nextForm(p,()=>orderTemplates(p,c)))
  if(saved.length)button('管理已存模板',()=>nextForm(p,()=>deleteTemplate(p,c)))
+ return f.show()
+}
+function orderTemplates(p,c){
+ const {f,button}=editor(p,c,'调整常用模板顺序')
+ const raw=world.getDynamicProperty(templateKey)
+ const list=JSON.parse(raw||'[]')
+ if(list.length<2)throw Error('至少需要两个常用模板。')
+ f.label('常用模板由全服编辑员共享。保存后只改变列表顺序。')
+ orderEditor(f,'常用模板',{open:true,read:()=>list.slice(),write:rows=>list.splice(0,list.length,...rows),describe:t=>t.name})
+ button('保存模板顺序',()=>{
+  if(raw!==world.getDynamicProperty(templateKey))throw Error('模板已变更，请重新打开。')
+  world.setDynamicProperty(templateKey,JSON.stringify(list))
+  nextForm(p,()=>templatesPanel(p,c))
+ })
+ button('取消',()=>nextForm(p,()=>templatesPanel(p,c)))
  return f.show()
 }
 function deleteTemplate(p,c){
@@ -2901,6 +3301,7 @@ function wavePanel(p,c){
   const meters=field('沿道路距起点累计米数','')
   button('计算并预览偏移',()=>{
    if(start.dim!==c.d.id||!meters())throw Error('请在同一维度填写累计距离。')
+   if(c.plan.slots?.length>1)throw Error('请先改用全天统一方案，再设置绿波。')
    const same=c.plan.total===total
    const pattern=same?c.pattern:start.pattern
    const calc=waveOffset(start,pattern,start.g,+meters(),start.speed)
@@ -2946,25 +3347,34 @@ function boardRef(c){
  }
  return {id:c.id,uid:m.uid}
 }
-function chooseBoardBox(p,b){
- const {f,r,old,cfg,button}=boardForm(p,b,'连接控制箱')
+function chooseBoardBox(p,b,resume){
+ const {f,r,old,cfg,button,raw}=boardForm(p,b,'连接控制箱')
+ if(resume)checkBoardDraft(resume,r,old,raw)
  const list=candidates(r.d,b.location).filter(c=>!c.solar)
  if(!list.length)f.label('附近没有可用控制箱。也可以在控制箱首页选择绑定情报板。')
- for(const c of list)button((toolMeta(c).name||cabinetName(c))+' '+coords(c.p),()=>{
+ else f.label('按距离由近到远。选择后立即绑定，保留屏幕内容。')
+ for(const c of list)button((toolMeta(c).name||cabinetName(c))+' · '+Math.round(Math.sqrt(dist(c.p,b.location)))+' 格 · '+coords(c.p),()=>{
   vmSave(r,old,{rows:['',''],...cfg,follow:boardRef(c)})
+  if(resume){
+   const updated={...resume,old:r,raw:world.getDynamicProperty(r.id)}
+   nextForm(p,()=>vmPanel(p,b,updated))
+  }
   p.sendMessage('已连接。可在智能模板中选择方向信号图。')
  })
- button('返回',()=>nextForm(p,()=>vmPanel(p,b)))
+ button('返回',()=>nextForm(p,()=>vmPanel(p,b,resume)))
  return f.show()
 }
 function linkNotice(p,b,sel){
  const {r,old}=vmScan(b,true)
  if(old&&old.id!==r.id)throw Error('请重新选择整屏。')
  if(sel.dimension!==b.dimension.id)throw Error('请选择同一维度的情报板。')
+ const original=world.getDynamicProperty(r.id)
  const f=new CustomForm(p,'绑定情报板')
  f.label('普通运行时保留原字幕和滚动。启用通知后临时显示预设内容。'+(old&&readTool(old.id).follow?'本次会更换联动控制箱。':''))
  f.button('确认联动',()=>{
   try{
+   const current=r.d.getBlock(b.location)
+   if(!vmMatch(current,r.face)||vmScan(current,true).r.id!==r.id||world.getDynamicProperty(r.id)!==original)throw Error('屏幕已变更，请重新选择。')
    const m=readTool(toolboxKey(sel.notice.id))
    if(!p.isValid||!p.hasTag('ldsignal.edit')||m.uid!==sel.notice.uid||p.dimension.id!==r.d.id||dist(b.location,p.location)>100||vmAt(b.dimension,b.location)!==old)throw Error('设备已变更，请重新选择。')
    const cfg=old?readTool(old.id):{rows:['','']}
@@ -2980,7 +3390,7 @@ async function panel(p,c,advanced=false,draft=null){
  if(!validBox(c)||!p.hasTag('ldsignal.edit'))return
  const meta=c.solar?{}:toolMeta(c)
  const f=new CustomForm(p,c.solar?'太阳能四向信号灯':meta.name||cabinetName(c)+' · '+radius(c)+' 格')
- const original=c.solar?null:stamp(c)
+ const original=c.solar?JSON.stringify([c.mode,c.pattern,c.offset]):stamp(c)
  const current=draft??settingsOf(c,meta)
  const review=s=>nextForm(p,()=>previewTiming(p,c,s,'',{},()=>panel(p,c,advanced,s)))
  const submit=s=>{
@@ -2991,7 +3401,9 @@ async function panel(p,c,advanced=false,draft=null){
  const field=(label,value)=>{
    const v=new ObservableString(String(value),{clientWritable:true})
    f.textField(label,v)
-   return ()=>v.getData().trim()
+   const read=()=>v.getData().trim()
+   read.source=v
+   return read
  }
  const toggle=(label,value)=>{
    const v=new ObservableBoolean(value,{clientWritable:true})
@@ -3003,6 +3415,7 @@ async function panel(p,c,advanced=false,draft=null){
    f.button(name,()=>{
      try{
        if(!p.hasTag('ldsignal.edit')||boxes.get(c.id)!==c||p.dimension.id!==c.d.id||dist(p.location,c.p)>100||!validBox(c))return
+       if(c.solar&&JSON.stringify([c.mode,c.pattern,c.offset])!==original)throw Error('信号灯设置已变更，请重新打开。')
        if(!c.solar&&(!c.list||stamp(c)!==original||JSON.stringify(meta)!==JSON.stringify(toolMeta(c))))throw Error('路口已变更，请重新打开。')
        fn();f.close()
      }catch(err){p.sendMessage(String(err))}
@@ -3018,6 +3431,13 @@ async function panel(p,c,advanced=false,draft=null){
    })
    const k=active.simple?.[0]
    if(active.smart)f.label(c.mode?'感应过街已暂停':!c.demand?'灯具不齐，保持全红':c.demand.step===3?'行人正在过街':c.demand.end===Infinity?'等待申请 · 机动车常绿':c.demand.step===0&&!c.demand.requested?'定时车行 · 可按键申请':'正在切换灯色')
+   button('八向路口 · '+(meta.eightWay?.on?'运行中':'试验设置'),()=>nextForm(p,()=>eightWayMenu(p,c.d.getBlock(c.p))))
+   if(meta.eightWay?.on)f.label('八向试验接管灯组，退出后恢复原配时。')
+   button('独立放行与分时配时',()=>nextForm(p,()=>windowMenu(p,c)))
+   if(active.slots){
+    const slot=c.windowState?.slot
+    f.label(planName(active)+(active.slots.length>1&&slot?' · 当前周期 '+slot.total+' 秒':'')+' · 已绑定的行人按钮仍按申请放行')
+   }
    button(k===undefined?'简易配时 · 选择路口类型':'简易配时 · '+simpleKinds[k],()=>nextForm(p,()=>k===undefined?chooseSimple(p,c):easyForm(p,c,k)))
    if(k!==undefined)button('更换路口类型',()=>nextForm(p,()=>chooseSimple(p,c)))
    if(k!==0)button('设置人行横道',()=>nextForm(p,()=>easyForm(p,c,0)))
@@ -3057,7 +3477,7 @@ async function panel(p,c,advanced=false,draft=null){
  }
  const poles=new Map()
  for(const e of c.list)poles.set(e.pole,(poles.get(e.pole)||'')+'  '+titles[e.kind]+'['+channels[e.group]+']')
- for(const [n,line] of poles)f.label(n+' 号杆'+line)
+ for(const [n,line] of [...poles].sort(([a],[b])=>a-b))f.label(n+' 号杆'+line)
  f.label('灯杆编组  ·  同杆可选不同通道，同通道同步')
  const pole=field('杆号 1–99',1),group=dropdown(f,'同步通道',labels,0)
  const show=toggle('绑定时开启灯头内置读秒',true)
@@ -3082,15 +3502,19 @@ async function panel(p,c,advanced=false,draft=null){
    if(s.group%4!==3&&items.some(e=>e.kind===16))throw Error('立柱式行人灯只能绑定行人通道')
    if(s.group%4===3&&items.some(e=>e.kind===11))throw Error('电车灯不能绑定行人通道')
    for(const e of items)e.group=s.group
-   save(c)
+   save(c);p.sendMessage('已同步 '+items.length+' 台设备到 '+labels[s.group])
  })
  button('整杆应用读秒开关',()=>{
    const items=c.list.filter(e=>e.pole===Number(pole())&&hasDigits(e.kind))
    if(!items.length)throw Error('未找到该杆的机动车灯具')
    for(const e of items)e.show=show()
-   save(c)
+   save(c);p.sendMessage('已更新 '+items.length+' 台设备的读秒设置。')
  })
  button('解绑设备',()=>begin({id:c.id,group:-1}))
+ if(compile(current.pattern).slots){
+  button('编辑独立放行与分时配时',()=>nextForm(p,()=>windowEdit(p,c,current)))
+  f.label('下方保留 W1 原始方案。改填专家灯态后将替换独立放行方案。')
+ }
  if(compile(current.pattern).simple){
   f.label('当前使用简易配时。改用专家模式会新建方案，确认前保留原设置。')
   button('改用专家模式',()=>nextForm(p,()=>panel(p,c,true,{...current,pattern:DEFAULT})))
@@ -3100,6 +3524,11 @@ async function panel(p,c,advanced=false,draft=null){
  f.label('配时  ·  A 到 H 顺序。G 绿，R 红，- 熄灭。每段另加 3 秒黄灯和 2 秒全红。')
  f.label('默认 A/B/C/D 为南北中灯、左转、右转、行人，E/F/G/H 为东西同序。')
  const pattern=field('每段填秒数和 8 个灯态，用 / 分隔',current.pattern)
+ const phases=()=>/^W1:/i.test(pattern())?[]:pattern().split(/[/;；]/).map(x=>x.trim())
+ orderEditor(f,'配时阶段',{
+  watch:[pattern.source],read:()=>{const a=phases();return a.length<=12&&a.every(Boolean)?a:[]},
+  write:rows=>pattern.source.setData(rows.join(' / ')),describe:text=>text
+ })
  const offset=field('周期偏移秒数 0–1979',current.offset)
  const extended=toggle('100–159 秒显示 A0–F9，关闭后等到 99 秒再显示',current.extended)
  function readAdvanced(mode){
@@ -3113,6 +3542,7 @@ async function panel(p,c,advanced=false,draft=null){
  button('配时预览与体检',()=>review(readAdvanced(current.mode)))
  for(const [mode,name] of modes.entries())button('保存并切换到'+name,()=>submit(readAdvanced(mode)))
  button('恢复默认配时并全红',()=>review({...current,mode:2,pattern:DEFAULT,offset:0,extended:true}))
+ button('返回控制箱',()=>nextForm(p,()=>panel(p,c)))
  await f.show()
 }
 
@@ -3134,6 +3564,19 @@ world.beforeEvents.playerInteractWithBlock.subscribe(e=>{
   return
  }
  const sneak=p.isSneaking
+ const k=kinds.indexOf(b.typeId),support=rods.includes(b.typeId)
+ if(!held&&p.hasTag('ldsignal.edit')&&((support&&(sneak||k<0))||(sneak&&modelHeads.includes(k)))){
+  e.cancel=true
+  if(e.isFirstEvent===false)return
+  const d=b.dimension,pos=b.location,type=b.typeId
+  system.run(()=>{
+   const block=d.getBlock(pos)
+   if(!p.isValid||p.dimension.id!==d.id||!p.hasTag('ldsignal.edit')||block?.typeId!==type||dist(p.location,pos)>100)return
+   if(support)turnSupport(block)
+   else setHeadAngle(block,k,(modelAngle(block.permutation,k)+1)%8)
+  })
+  return
+ }
  if(sneak&&b.typeId!==kinds[10])return
  const type=b.typeId,kind=kinds.indexOf(type)
  if(type!==vmType&&type!==fillId&&!cabinetTypes.includes(type)&&kind<0)return
@@ -3249,9 +3692,10 @@ function subscribeGuide(e,g){
  e.until=system.currentTick+20*g.items[e.slot].seconds
  watchGuide(e,g)
 }
+function needsClock(s){return s.type===7||s.controls?.some(c=>c?.mode===1)}
 function watchGuide(e,g){
  attachSources(e,g)
- if(g.auto||g.event||g.items[e.slot].type===7||g.items[e.slot].type===15)clockBoards.add(e)
+ if(g.auto||g.event||needsClock(g.items[e.slot])||g.items[e.slot].type===15)clockBoards.add(e)
 }
 function attachSources(e,g){
  const item=g.items[e.slot]
@@ -3288,8 +3732,8 @@ function boardTasks(){
   if(g.event&&g.end&&g.end<=Date.now()){
    g.event=0
    guideQueue.add(e)
-   if(!g.auto&&g.items[e.slot].type!==7&&g.items[e.slot].type!==15)clockBoards.delete(e)
-  }else if(g.event||g.items[e.slot].type===7)guideQueue.add(e)
+   if(!g.auto&&!needsClock(g.items[e.slot])&&g.items[e.slot].type!==15)clockBoards.delete(e)
+  }else if(g.event||needsClock(g.items[e.slot]))guideQueue.add(e)
   else if(g.items[e.slot].type===15&&e.plateMinute!==Math.floor(Date.now()/60000))guideQueue.add(e)
  }
  let budget=16
@@ -3329,6 +3773,15 @@ function guideState(e){
   if(!timeOn(s.ranges,minute,day,s.weekdays))return s
   return {type:14,plateColor:s.plateColor,plateLanes:s.plateLanes.map((a,j)=>s.overrides[j]>=0?s.overrides[j]:a)}
  }
+ if(s.type===0&&s.controls){
+  const {minute,day}=guideClock(g)
+  return {...s,lanes:s.lanes.map((mark,i)=>{
+   const c=s.controls[i]
+   if(!c)return mark
+   const active=c.mode===1?timeOn(c.ranges,minute,day,g.weekdays):signAspect(linked,c.group)===3
+   return active?mark:c.other
+  })}
+ }
  if(s.type===2)return {type:2,roads:s.roads,aspects:routeAspects(e,linked)}
  if(s.type===9)return {...s,parts:s.parts.map(p=>signalPart(p,linked,s.group))}
  if(s.type===5)return {type:5,msg:signalLabel(linked,s.group)}
@@ -3338,7 +3791,7 @@ function guideState(e){
  }
  if(s.type===7){
   const {minute,day}=guideClock(g)
-  return {type:7,msg:timeOn(s.ranges,minute,day,g.weekdays)?'公交专用道':'允许社会车辆通行'}
+  return {type:7,msg:timeOn(s.ranges,minute,day,g.weekdays)?'正在启用':'允许社会车辆通行'}
  }
  if(s.type===8)return {type:13,limit:s.limit,msg:s.msg||'请保持车距'}
  if(s.type>=1&&s.type<=4)return {...s,data:s.roads.map(getRoad)}
@@ -3389,6 +3842,10 @@ function renderGuide(e,s){
    laneIcon(e,a,edges[i]+(.5+shift)*span-w/2,Math.min(span*(1-2*Math.abs(shift)),h))
   })
   if(!e.text.length)label('')
+ }else if(s.type===7){
+  e.hue=s.msg==='正在启用'?2:3
+  label('公交专用道',0,.25,1,.44)
+  label(s.msg,0,-.25,1,.44,vmColors[e.hue-1])
  }else if(s.type===1||s.type===3){
   const n=s.data.length
   tintBands(e,true,u=>[4,3,2,1,1,1][s.data[Math.floor(u*n)].level])
@@ -3442,16 +3899,20 @@ function renderGuide(e,s){
      continue
     }
    }
-   if(p.play&&p.source===0){
-    const cols=Math.max(1,Math.floor(width*w*(1-2*pad)/(height*h*p.zoom/100)))
-    const plan=boardPlan(msg,[p.play===3?5:p.play,1,0,true],cols)
-    if(plan.count>1){
-     const a=e.animations??=[]
-     a.push({plan,color,row:e.text.length,index:0,next:system.currentTick+plan.period})
-     msg=captionFrame(plan,0)[0].padEnd(cols)
+   const lines=p.source===0?msg.split(/\\n|\r?\n/):[msg]
+   const lineHeight=height/lines.length
+   lines.forEach((msg,i)=>{
+    if(p.play&&p.source===0){
+     const cols=Math.max(1,Math.floor(width*w*(1-2*pad)/(lineHeight*h*p.zoom/100)))
+     const plan=boardPlan(msg,[p.play===3?5:p.play,1,0,true],cols)
+     if(plan.count>1){
+      const a=e.animations??=[]
+      a.push({plan,color,row:e.text.length,index:0,next:system.currentTick+plan.period})
+      msg=captionFrame(plan,0)[0].padEnd(cols)
+     }
     }
-   }
-   label(msg,s.vertical?0:center,s.vertical?-center:0,width,height,color,p.zoom/100,p.align-1,pad)
+    label(msg,s.vertical?0:center,(s.vertical?-center:0)+height*(.5-(i+.5)/lines.length),width,lineHeight,color,p.zoom/100,p.align-1,pad)
+   })
    start+=fraction
   }
  }else if(s.type===13){
@@ -3545,8 +4006,12 @@ function updateGuide(e){
 
 
 // DDUI edits are drafts until Save. Recheck the board and its stored revision on every action.
-function boardForm(p,b,title){
+const guideOrigins=new WeakMap()
+function boardForm(p,b,title,draft){
  const {r,old}=vmScan(b,true),raw=world.getDynamicProperty(r.id),cfg=JSON.parse(raw||'{}')
+ if(draft){
+  checkBoardDraft(guideOrigins.get(draft),r,old,raw)
+ }
  const f=new CustomForm(p,title)
  function button(name,fn){
   f.button(name,()=>{
@@ -3570,18 +4035,20 @@ function boardForm(p,b,title){
  }
  function number(name,value,min,max,visible){
   const read=input(name,value,visible)
-  return ()=>{
+  const get=()=>{
    const v=read()
    if(!/^\d+$/.test(v)||+v<min||+v>max)throw Error(name+' 请填 '+min+'–'+max+' 的整数。')
    return +v
   }
+  get.source=read.source
+  return get
  }
- return {r,old,cfg,f,button,input,number,flag}
+ return {r,old,cfg,f,button,input,number,flag,raw}
 }
-function roadMenu(p,b,id=''){
+function roadMenu(p,b,id='',resume){
  const {f,input,button,number}=boardForm(p,b,'手动路况')
  const r=getRoad(id),key=input('道路名（同名共享，最多 16 字）',id)
- button('读取道路',()=>{const name=cleanLabel(key(),16);if(!name)throw Error('请输入道路名。');nextForm(p,()=>roadMenu(p,b,name))})
+ button('读取道路',()=>{const name=cleanLabel(key(),16);if(!name)throw Error('请输入道路名。');nextForm(p,()=>roadMenu(p,b,name,resume))})
  f.label(id?'正在编辑 '+id:'新建道路。已有道路请先读取。')
  const level=dropdown(f,'通行状态',roadLevels,r.level)
  const minutes=number('预计分钟（0 表示未知）',r.minutes,0,999)
@@ -3592,57 +4059,92 @@ function roadMenu(p,b,id=''){
   saveRoad({id:name,level:level(),minutes:minutes(),meters:meters()})
   p.sendMessage('已更新 '+name+' · '+roadLevels[level()])
  })
- button('返回',()=>nextForm(p,()=>vmPanel(p,b)))
+ button('返回',()=>nextForm(p,()=>vmPanel(p,b,resume)))
  return f.show()
 }
-function guideMenu(p,b,draft){
- const {f,cfg,button,r,old,flag}=boardForm(p,b,'智能模板与轮播')
+function guideOrder(p,b,g){
+ const {f,button}=boardForm(p,b,'调整模板顺序',g)
+ const selected=g.items[g.current]
+ let items=g.items.slice()
+ f.label('固定显示会跟随原模板。返回列表后点「保存并应用」生效。')
+ orderEditor(f,'模板',{open:true,read:()=>items.slice(),write:rows=>{items=rows},
+  describe:s=>(s===selected?'★ ':'')+boardTypes[s.type]+' · '+(s.msg||s.times||(s.on?s.seconds+' 秒':'不轮播'))})
+ const back=()=>nextForm(p,()=>guideMenu(p,b,g))
+ button('确定顺序并返回',()=>{
+  g.items=items;g.current=items.indexOf(selected)
+  back()
+ })
+ button('取消',back)
+ return f.show()
+}
+function guideMenu(p,b,draft,resume){
+ const {f,cfg,button,r,old,flag,raw}=boardForm(p,b,'智能模板与轮播',draft)
  const g=draft??cfg.guide??{enabled:true,current:0,auto:false,items:[],rain:40}
+ if(!draft)guideOrigins.set(g,{id:r.id,old,raw,resume})
  const enabled=flag('启用智能模板',g.enabled),auto=flag('轮播模板',g.auto)
  f.label('关闭轮播时固定显示选中的模板。开启后按列表顺序播放，跳过已停用项。')
- const current=dropdown(f,'固定显示',g.items.length?g.items.map((s,i)=>(i+1)+' · '+boardTypes[s.type]):['请先添加模板'],g.current)
+ const fixed=new ObservableBoolean(!g.auto)
+ auto.subscribe(()=>fixed.setData(!auto.getData()))
+ const current=dropdown(f,'固定显示',g.items.length?g.items.map((s,i)=>(i+1)+' · '+boardTypes[s.type]):['请先添加模板'],g.current,fixed)
+ if(cfg.enabled===false)f.label('当前已关屏。保存模板不改变电源，请在情报板首页打开亮屏。')
  function read(){g.enabled=enabled.getData();g.auto=auto.getData();g.current=current();return g}
- for(const [i,s] of g.items.entries())button((i+1)+'　'+boardTypes[s.type]+' · '+(s.on?s.seconds+' 秒':'已停用'),()=>{read();nextForm(p,()=>slotMenu(p,b,g,i))})
+ if(g.items.length>1)button('调整模板顺序',()=>{read();nextForm(p,()=>guideOrder(p,b,g))})
+ for(const [i,s] of g.items.entries())button((i+1)+'　'+boardTypes[s.type]+' · '+(s.on?s.seconds+' 秒':'不轮播'),()=>{read();nextForm(p,()=>slotMenu(p,b,g,i))})
  if(g.items.length<10)button('添加模板（'+g.items.length+'/10）',()=>{read();nextForm(p,()=>slotMenu(p,b,g,g.items.length))})
  button('天气、时段与临时事件',()=>{read();nextForm(p,()=>eventMenu(p,b,g))})
  button('保存并应用',()=>{
   read()
-  if(g.enabled&&(!g.items.length||g.auto&&!g.items.some(s=>s.on)))throw Error('请先启用至少一个模板。')
-  if(g.items.some(s=>s.type===12)&&r.w<3*r.h)throw Error('限速组合需要宽高比至少 3∶1。')
-  const next={rows:['',''],...cfg,enabled:true,guide:g}
+  if(g.enabled&&!g.items.length)throw Error('请先添加模板。')
+  if(g.enabled&&g.auto&&!g.items.some(s=>s.on))throw Error('请为至少一个模板打开「参加轮播」，或关闭轮播。')
+  if(g.enabled&&g.items.some(s=>s.type===12)&&r.w<3*r.h)throw Error('限速组合需要宽高比至少 3∶1。')
+  const next={rows:['',''],...cfg,guide:g}
+  if(g.event&&g.pendingEvent){
+   const {delay,duration}=g.pendingEvent,start=Date.now()+delay*60000
+   next.guide={...g,pendingEvent:undefined,start,end:duration?start+duration*60000:0}
+  }
   if(JSON.stringify(next).length>10000)throw Error('内容过长，请精简模板。')
   vmSave(r,old,next);p.sendMessage('已保存 '+g.items.length+' 个模板。')
  })
- button('放弃修改并返回',()=>nextForm(p,()=>vmPanel(p,b)))
+ button('放弃修改并返回',()=>nextForm(p,()=>vmPanel(p,b,guideOrigins.get(g)?.resume)))
  return f.show()
 }
 function eventMenu(p,b,g){
- const {f,button,flag,number,input}=boardForm(p,b,'时段与临时事件')
+ const {f,button,flag,number,input}=boardForm(p,b,'时段与临时事件',g)
  const real=flag('现实时间（北京时间），关闭使用游戏时间',g.real)
  const weekdays=flag('仅周一至周五',g.weekdays,real)
  const weather=flag('雨天、雷暴优先显示限速',g.weather)
- const rain=number('雨天限速',g.rain??40,1,199)
+ const weatherLimit=new ObservableBoolean(!!g.weather||g.items.some(s=>s.type===8))
+ weather.subscribe(()=>weatherLimit.setData(weather.getData()||g.items.some(s=>s.type===8)))
+ const rain=number('雨天限速',g.rain??40,1,199,weatherLimit)
  const event=dropdown(f,'临时事件',incidents,g.event??0)
- const action=input('行动提示',g.action??'请减速慢行')
- const limit=number('事件限速（0 为不显示）',g.limit??0,0,199)
- const times=input('每日时段（如 22:00-06:00，空白全天）',g.times)
- const delay=number('从应用设置起，延迟多少分钟开始',0,0,10080)
- const duration=number('持续分钟（0 为不限）',0,0,10080)
- const restart=flag('重新计算开始和结束时间',!g.event)
- f.label('控制箱通知优先，其次为临时事件、天气和模板。修改延迟或持续时间时请打开重新计算。')
+ const active=new ObservableBoolean(false),timed=new ObservableBoolean(false)
+ const action=input('行动提示',g.action??'请减速慢行',active)
+ const limit=number('事件限速（0 为不显示）',g.limit??0,0,199,active)
+ const times=input('每日时段（如 22:00-06:00，空白全天）',g.times,active)
+ const restart=flag('重新计算开始和结束时间',!!g.pendingEvent||!g.event,active)
+ function refresh(){
+  const id=event.source.getData()
+  active.setData(!!id)
+  timed.setData(!!id&&(restart.getData()||id!==g.event))
+ }
+ event.source.subscribe(refresh);restart.subscribe(refresh);refresh()
+ const delay=number('从应用设置起，延迟多少分钟开始',g.pendingEvent?.delay??0,0,10080,timed)
+ const duration=number('持续分钟（0 为不限）',g.pendingEvent?.duration??0,0,10080,timed)
+ f.label('控制箱通知优先，其次为临时事件、天气和模板。更换事件将重新计时，点「保存并应用」后开始计算。')
  button('确定',()=>{
-  const reset=restart.getData()||event()!==g.event
-  const start=reset?Date.now()+delay()*60000:g.start
-  Object.assign(g,{real:real.getData(),weekdays:real.getData()&&weekdays.getData(),weather:weather.getData(),rain:rain(),event:event(),action:cleanLabel(action()),limit:limit(),times:times(),ranges:timeRanges(times()),start,end:reset&&duration()?start+duration()*60000:reset?0:g.end})
+  const pendingEvent=timed.getData()?{delay:delay(),duration:duration()}:undefined
+  const detail=event()?{action:cleanLabel(action()),limit:limit(),times:times(),ranges:timeRanges(times())}:{}
+  Object.assign(g,{real:real.getData(),weekdays:real.getData()&&weekdays.getData(),weather:weather.getData(),
+   rain:weatherLimit.getData()?rain():g.rain??40,event:event(),pendingEvent,...detail})
   nextForm(p,()=>guideMenu(p,b,g))
  })
  button('返回',()=>nextForm(p,()=>guideMenu(p,b,g)))
  return f.show()
 }
 function slotMenu(p,b,g,i){
- const {f,button,flag,number,input,r,cfg}=boardForm(p,b,'模板 '+(i+1))
+ const {f,button,flag,number,input,r,cfg}=boardForm(p,b,'模板 '+(i+1),g)
  const s=g.items[i]??{type:0,on:true,seconds:6}
- const on=flag('参加轮播',s.on),seconds=number('停留秒数',s.seconds,2,120)
+ const on=flag('参加轮播',s.on),seconds=number('停留秒数',s.seconds,2,120,on)
  const type=new ObservableNumber(s.type,{clientWritable:true})
  f.dropdown('显示模板',type,boardTypes.map((label,value)=>({label,value})))
  const show=(...ids)=>{
@@ -3663,16 +4165,48 @@ function slotMenu(p,b,g,i){
   parent.subscribe(refresh);src.subscribe(refresh);refresh()
   return v
  }
- const marks=Array.from({length:8},(_,j)=>dropdown(f,'车道 '+(j+1),laneMarks,s.lanes?.[j]??0,visible(lanes,count.source,n=>j<=n)))
+ f.label('时段内或绿灯时显示所选标志，其余时间（含失联）显示备用标志。时段沿用情报板时钟。',{visible:lanes})
+ const marks=Array.from({length:8},(_,j)=>{
+  const showLane=visible(lanes,count.source,n=>j<=n),name='车道 '+(j+1),c=s.controls?.[j]
+  const mark=dropdown(f,name,laneMarks,s.lanes?.[j]??0,showLane)
+  const mode=dropdown(f,name+' · 控制',['固定','按时段','联动控制箱'],c?.mode??0,showLane)
+  const times=input(name+' · 时段（逗号分隔，最多 4 段）',c?.times??'07:00-09:00,17:00-19:00',visible(showLane,mode.source,n=>n===1))
+  const group=dropdown(f,name+' · 信号方向',labels,c?.group??(r.face%2)*4,visible(showLane,mode.source,n=>n===2))
+  const other=dropdown(f,name+' · 备用标志',laneMarks,c?.other??1,visible(showLane,mode.source,Boolean))
+  function control(){
+   if(!mode())return null
+   if(mode()===2)return {mode:2,group:group(),other:other()}
+   if(!times().trim())throw Error(name+'请填写时段。')
+   return {mode:1,times:times(),ranges:timeRanges(times()),other:other()}
+  }
+  return {mark,control,fields:[mark.source,mode.source,times.source,group.source,other.source]}
+ })
  const offsets=input('各车道偏移百分比（逗号分隔，-40 至 40）',s.offsets?.join(',')??'',lanes)
+ orderEditor(f,'控制车道',{
+  visible:lanes,vertical:false,watch:[count.source,offsets.source,...marks.flatMap(m=>m.fields)],
+  read:()=>{
+   const a=offsets().split(/[,，]/)
+   return marks.slice(0,count.source.getData()+1).map((m,j)=>[m.fields.map(x=>x.getData()),a[j]??'0'])
+  },
+  write:rows=>{
+   rows.forEach(([values],i)=>marks[i].fields.forEach((field,j)=>field.setData(values[j])))
+   const tail=offsets().split(/[,，]/).slice(rows.length)
+   offsets.source.setData([...rows.map(row=>row[1]),...tail].join(','))
+  },
+  describe:([[mark],offset])=>laneMarks[mark]+(Number(offset)?' '+offset+'%':'')
+ })
  const registered=world.getDynamicPropertyIds().filter(k=>k.startsWith('ldroad1:')).map(k=>k.slice(8)).sort()
+ for(const road of [...(s.type===2?[]:s.roads??[]),...(s.parts??[]).filter(p=>p.source===2).map(p=>p.msg)])
+  if(road&&!registered.includes(road))registered.push(road)
  function pickRoad(label,old,vis){
   const choices=['',...registered]
-  if(old&&!choices.includes(old))choices.push(old)
   const read=dropdown(f,label,['未选择',...choices.slice(1)],choices.indexOf(old),vis)
-  return ()=>choices[read()]
+  const get=()=>choices[read()]
+  get.source=read.source
+  return get
  }
  const names=Array.from({length:3},(_,j)=>pickRoad('道路 '+(j+1),s.type===2?'':s.roads?.[j],roads))
+ orderFields(f,'道路',names.map(m=>[m.source]),{visible:roads,describe:([id],i)=>names[i]()})
  f.label('绕行请填写同一目的地的备选道路。',{visible:roads})
  const mapVisible=show(2)
  f.label('路名可留空，默认显示方向。灯色跟随控制箱，与手动路况无关。',{visible:mapVisible})
@@ -3685,14 +4219,19 @@ function slotMenu(p,b,g,i){
  const color=dropdown(f,'文字颜色',['红','黄','绿','白','青','橙'],s.color??1,show(10,11,12))
  const fixed=flag('固定显示右侧提示（不滚动）',s.fixed,show(12))
  const motion=dropdown(f,'播放方式',['固定','向左','向右','向上','向下','翻页','闪烁'],s.motion??0,show(10))
- const speed=dropdown(f,'速度',['慢','正常','快'],s.speed??1,show(10,11,12))
+ const moving=new ObservableBoolean(false)
+ const speedVisible=()=>moving.setData(type.getData()===11||type.getData()===12&&!fixed.getData()||type.getData()===10&&motion.source.getData()!==0)
+ for(const field of [type,fixed,motion.source])field.subscribe(speedVisible)
+ speedVisible()
+ const speed=dropdown(f,'速度',['慢','正常','快'],s.speed??1,moving)
  const vertical=flag('上下分区，关闭时左右分区',s.vertical,custom)
+ const zoneFields=[]
  const zones=Array.from({length:3},(_,j)=>{
   const part=s.parts?.[j]??{},name='区域 '+(j+1)+' · '
   const source=dropdown(f,name+'来源',['文字','信号','路况','关闭','现实时间（北京时间）'],part.source??(j?3:0),custom)
   const when=k=>visible(custom,source.source,n=>k===n)
   const plain=when(0),sig=when(1)
-  const text=input(name+'文字',part.source? '':part.msg??'',plain)
+  const text=input(name+'文字（用 \\n 换行）',part.source? '':part.msg??'',plain)
   const prefix=input(name+'信号前缀（可留空）',part.source===1?part.msg??'':'',sig)
   source.source.subscribe(()=>{
    if(source.source.getData()===1&&!prefix()&&text())prefix.source.setData(text())
@@ -3717,21 +4256,31 @@ function slotMenu(p,b,g,i){
   const align=dropdown(f,name+'对齐',['左','中','右'],part.align??1,layout)
   const zoom=number(name+'字号百分比',part.zoom??100,30,100,layout)
   const pad=number(name+'边距百分比',part.pad??5,0,30,layout)
+  zoneFields.push([source.source,text.source,prefix.source,direction.source,road.source,dateOn,weekdayOn,secondsOn,tint.source,play.source,expand,weight.source,align.source,zoom.source,pad.source])
   return ()=>{
    const k=source()
    if(k===3)return null
-   const msg=k===4?'':cleanLabel(k===1?prefix():k===2?road():text(),k===2?16:64)
+   const content=k===0?text().replace(/\r\n?|\n/g,'\\n'):''
+   if(k===0&&content.split('\\n').length>4)throw Error(name+'最多 4 行。')
+   const msg=k===4?'':cleanLabel(k===1?prefix():k===2?road():content,k===2?16:64)
    if(k===2&&!msg)throw Error(name+'请选择已登记道路。')
    return {source:k,msg,date:k===4&&dateOn.getData()||undefined,weekday:k===4&&dateOn.getData()&&weekdayOn.getData()||undefined,seconds:k===4?secondsOn.getData():undefined,group:k===1?direction():undefined,weight:weight(),color:tint(),align:align(),zoom:zoom(),pad:pad(),play:k?0:play()}
   }
  })
+ orderFields(f,'分区',zoneFields,{
+  visible:custom,vertical,watch:[vertical],
+  describe:([k,msg,prefix,group,road])=>[msg,'信号 '+prefix+' '+labels[group],'路况 '+(registered[road-1]??'未选'),'关闭','北京时间'][k]
+ })
  const readStyles=textStyles(f,show(10,11,12),s.styles,()=>type.getData()===11?[msg(),bottom()]:[msg()],color,[type,msg.source,bottom.source,color.source])
  const back=()=>nextForm(p,()=>guideMenu(p,b,g))
  function save(move){
-  const t=type.getData(),v={type:t,on:on.getData(),seconds:seconds()}
+  const t=type.getData(),v={type:t,on:on.getData(),seconds:on.getData()?seconds():s.seconds}
   if(!Number.isInteger(t)||!boardTypes[t])throw Error('请选择模板。')
   if(t===0){
-   v.lanes=marks.slice(0,count()+1).map(read=>read())
+   const selected=marks.slice(0,count()+1)
+   v.lanes=selected.map(m=>m.mark())
+   const controls=selected.map(m=>m.control())
+   if(controls.some(Boolean))v.controls=controls
    const arr=offsets().split(/[,，]/).map(Number)
    if(arr.some(n=>!Number.isInteger(n)||Math.abs(n)>40))throw Error('偏移请填 -40 至 40。')
    v.offsets=v.lanes.map((_,k)=>arr[k]??0)
@@ -3750,6 +4299,7 @@ function slotMenu(p,b,g,i){
    if(!v.parts.length)throw Error('请填写分区。')
    v.roads=v.parts.filter(z=>z.source===2).map(z=>z.msg)
   }
+  if(t===12&&r.w<3*r.h)throw Error('限速组合需要宽高比至少 3∶1。')
   if(t===14||t===15)Object.assign(v,readPlate())
   if(t===15){
    v.times=periods();v.ranges=timeRanges(v.times);v.weekdays=weekdaysOnly.getData()
@@ -3761,7 +4311,10 @@ function slotMenu(p,b,g,i){
    if(!v.msg&&t!==8)throw Error('请输入提示文字。')
    v.bottom=t===11?cleanLabel(bottom(),128):''
    if([8,12,13].includes(t))v.limit=limit()
-   v.fixed=fixed.getData();v.motion=motion();v.color=color();v.speed=speed();v.styles=readStyles()
+   if(t>=10&&t<=12){
+    v.fixed=t===12&&fixed.getData();v.motion=t===10?motion():0
+    v.color=color();v.speed=speed();v.styles=readStyles()
+   }
   }
   g.items[i]=v
   if(move){
@@ -3803,6 +4356,10 @@ function textStyles(f,visible,initial,inputs,base,watch=[]){
   f.toggle(name+'粗体',bold,{visible:show})
   return {show,word,which,color,bold}
  })
+ orderFields(f,'样式',rules.map(r=>[r.word,r.which,r.color,r.bold]),{
+  visible:expanded,watch:[count],count:()=>count.getData()+1,
+  describe:([word,which,color,bold])=>word&&word+' · '+(['原色','红','黄','绿','白','青','橙'][color])+(bold?' 粗体':'')+(which?' 第'+which+'次':'')
+ })
  function read(){
   if(!enabled.getData()||!visible.getData())return
   const n=count.getData()
@@ -3836,7 +4393,104 @@ function textStyles(f,visible,initial,inputs,base,watch=[]){
  }
  for(const v of [visible,enabled,count,...watch,...rules.flatMap(r=>[r.word,r.which,r.color,r.bold])])v.subscribe(update)
  update()
+ read.sources=[enabled,count,...rules.flatMap(r=>[r.word,r.which,r.color,r.bold])]
  return read
 }
 
 const plateNames=["左转", "直行", "右转", "直行＋左转", "直行＋右转", "掉头", "掉头＋左转", "公交车道", "公交 · 斜向", "公交 · 无字", "公交 · 无字斜向", "非机动车道", "非机动车 · 斜向", "有轨电车道", "多乘员 3+", "快速公交", "快速公交 · 斜向", "四车道组合", "五车道组合"]
+
+const eightWayApproaches=['北','东北','东','东南','南','西南','西','西北']
+const eightWayTurns=['直行','左转','右转','行人']
+const eightWayKinds=[0,1,2,3,4,5,7,8,12,13]
+const eightWayPos=e=>[e.x,e.y,e.z,e.kind].join(',')
+function eightWayFrame(t,out){
+ // One approach per 30 seconds. Vehicle amber and clearance occupy the final five.
+ const sec=Math.floor(t/2)%240,active=Math.floor(sec/30),local=sec%30
+ for(let i=0;i<32;i++){
+  const g=i%4,start=g===1||g===2?17:0,end=g===3?15:25
+  const wait=(Math.floor(i/4)*30+start-sec+240)%240
+  let n=wait>0&&wait<=159?wait:319
+  if((i>>2)===active&&local>=start){
+   const left=end-local
+   if(left>0)n=left<=3&&t%2?321+left:159+left
+   else if(g!==3&&left>-3)n=327+left
+  }
+  out[i]=n
+ }
+}
+function eightWayAspect(n){
+ return !n||n>=322&&n<=324?0:n===320||n>=325?2:n<=159||n===319?1:3
+}
+// Rebuild routing only when the cabinet or its bindings change.
+function indexApproaches(c){
+ c.approaches=Array.from({length:8},()=>[])
+ for(const e of c.list){
+  const id=c.eightWay.routes[eightWayPos(e)]
+  e.eightWayId=eightWayKinds.includes(e.kind)&&Number.isInteger(id)&&id>=0&&id<32?id:-1
+
+  if(e.eightWayId>=0)c.approaches[id>>2].push(e)
+ }
+}
+function eightWayRender(c,t,partial){
+ const out=c.eightWayFrames??=new Uint16Array(32)
+ if(c.mode)out.fill(c.mode===2?319:c.mode===1&&!(t%2)?320:0)
+ else eightWayFrame(t,out)
+ c.frames??=new Uint16Array(8)
+ c.frames.fill(319)
+ const sec=Math.floor(t/2)%30,active=c.approaches[Math.floor(t/60)%8]
+ // Only animated pedestrians or blinking lenses need a half-second update.
+ c.flash=!c.mode&&((sec<15&&active.some(e=>e.kind===5))||sec>=22&&sec<25)
+ // Keep lamp transitions on the exact tick, stagger ordinary countdowns.
+ if(live.has(c)&&(c.mode===1||!c.mode&&(c.flash||sec===11||sec===14||sec===16||sec===21||sec===24||sec===27||sec===29)))boundary.add(c)
+ else boundary.delete(c)
+ for(const e of partial?active:c.list){
+  if(e.kind===10||e.retry)continue
+  if(e.kind===12||e.kind===13){
+   const n=e.eightWayId>=0?out[e.eightWayId]:0
+   paintRun(c.d,e,!e.show?0:eightWayAspect(n))
+   if(e.retry)c.retry=true
+   continue
+  }
+  if(!eightWayKinds.includes(e.kind)){paint(c.d,e,0);continue}
+  const code=e.eightWayId>=0?out[e.eightWayId]:c.mode===3?0:319
+  const value=e.kind===5&&c.mode===1?0:visual(code,e.kind,e.show,t,e.single,e.group)
+  paint(c.d,e,value)
+  if(e.retry)c.retry=true
+ }
+}
+function eightWayMenu(p,b){
+ if(!p.hasTag('ldsignal.edit')||!b)return
+ const cabinet=cabinetTypes.includes(b.typeId)
+ const c=cabinet?controllerAt(b):ownerAt(b.dimension,b.location)
+ if(!c||c.solar)return p.sendMessage('请先把灯头绑定到普通或大型控制箱。')
+ const item=cabinet?null:c.list.find(e=>contains(e,b.location))
+ if(!cabinet&&!item)return
+ const {f,m,button}=editor(p,c,'八向试验 · '+(cabinet?'控制箱':'灯头'),b.location)
+ const eightWay=m.eightWay??{on:false,routes:{}}
+ function apply(){
+  if(item&&(!c.list.includes(item)||b.dimension.getBlock(b.location)?.typeId!==kinds[item.kind]))throw Error('灯头已变化')
+  world.setDynamicProperty(toolboxKey(c.id),JSON.stringify({...m,eightWay}))
+  c.eightWay=eightWay
+  c.approaches=undefined
+  for(const e of c.list)forgetAspect(e)
+  c.dirty=true;render(c,half())
+  p.sendMessage('八向试验 · '+(eightWay.on?'已启用 · '+modes[c.mode]:'已保存，试验未启用'))
+ }
+ if(cabinet){
+  f.label('固定 240 秒，每个进口 30 秒。试验接管全箱，未分配的普通灯保持红灯。请单独使用测试箱。')
+  f.label('已分配 '+c.list.filter(e=>eightWay.routes[eightWayPos(e)]!=null).length+' 台。打开已绑定灯头的「八向路口」设置进口。')
+  button(eightWay.on?'退出试验并恢复原配时':'启用八向试验',()=>{
+   if(!eightWay.on&&(c.plan.smart||c.list.some(e=>!eightWayKinds.includes(e.kind))))throw Error('请使用仅绑定机动车灯、非机动车灯、普通行人灯或 LED 杆件的固定配时控制箱。')
+   eightWay.on=!eightWay.on;apply()
+  })
+ }else{
+  const id=eightWay.routes[eightWayPos(item)]??item.group%4
+  const dir=dropdown(f,'进口',eightWayApproaches,id>>2)
+  const turn=item.kind===5?()=>3:dropdown(f,'放行组',item.kind>=12?eightWayTurns:eightWayTurns.slice(0,3),item.kind>=12?id%4:Math.min(id%4,2))
+  f.label('进口只控制放行顺序。')
+  button('保存进口',()=>{eightWay.routes[eightWayPos(item)]=dir()*4+turn();apply()})
+  button('移除试验分配',()=>{delete eightWay.routes[eightWayPos(item)];apply()})
+ }
+ button('取消',()=>{})
+ return f.show()
+}

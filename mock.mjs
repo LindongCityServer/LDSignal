@@ -11,7 +11,32 @@ beforeEvents:{playerInteractWithEntity:event('entity'),playerInteractWithBlock:e
 getDynamicPropertyIds:()=>[...records.keys()],getDimension:()=>d,getDynamicProperty:k=>records.get(k),setDynamicProperty:(k,v)=>v===undefined?records.delete(k):records.set(k,v)}
 const system={beforeEvents:{startup:event("startup")},currentTick:0,clearRun:n=>delete timers[n],run:f=>f(),runInterval:(f,n)=>{timers[n]=f;return n}}
 const formLabels=[]
-class CustomForm {constructor(){formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options,o){v.title=k;v.visible=o?.visible;if(k==='国标车道数'||k==='车道图案颜色'||/^第 \d 车道$/.test(k)&&options.length===17)fields[k]=v;else fields.push(v)} textField(k,v,o){v.title=k;v.visible=o?.visible;fields.push(v)} toggle(k,v,o){v.title=k;v.visible=o?.visible;fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
+const orders=new Map()
+function move(name,index,label){
+ const order=orders.get(name)
+ assert(order,name)
+ if(order.toggle){assert(order.available.v,name);order.toggle.v=true}
+ assert(order.visible.v)
+ order.cursor.v=index
+ const b=order.buttons.find(b=>b.label.v===label)
+ assert(b,label)
+ assert(!b.options.disabled.v,label)
+ b.onClick()
+ return order.cursor.v
+}
+class CustomForm {
+ slider(k,cursor,min,max,options){
+  const name=k.slice(2).split(' · ')[0]
+  this.order={...orders.get(name),cursor,min,max,...options}
+  orders.set(name,this.order)
+ }
+ multiButtonRow(buttons,{visible}){
+  assert.equal(visible,this.order.visible)
+  this.order.buttons=buttons
+ }
+ constructor(){orders.clear();formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options,o){v.title=k;v.visible=o?.visible;if(k==='时钟颜色'||k==='国标车道数'||k==='车道图案颜色'||/^第 \d 车道$/.test(k)&&options.length===17)fields[k]=v;else fields.push(v)} textField(k,v,o){v.title=k;v.visible=o?.visible;fields.push(v)} toggle(k,v,o){
+ if(/^调整.+顺序$/.test(k)){orders.set(k.slice(2,-2),{toggle:v,available:o.visible});return}
+ if(["显示秒","显示日期（第二行）","日期后显示星期"].includes(k)){fields[k]=v;v.visible=o?.visible;return}v.title=k;v.visible=o?.visible;fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
 class ObservableString {
  constructor(v){this.value=v}
  get v(){return this.value}
@@ -33,7 +58,7 @@ class MolangVariableMap{setFloat(k,v){this[k]=v}}
 function boot(){
  shapes.clear()
  const src=fs.readFileSync('BP/scripts/main.js','utf8').replace(/^import .*$/gm,'')
- const api=Function('world','system','MolangVariableMap','DebugCircle','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {minuteSigns,secondSigns,clockText,tickClocks,activeBoards:vmLive,pending:guideQueue,fullPlan,joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
+ const api=Function('world','system','MolangVariableMap','DebugCircle','DebugText','debugDrawer','CustomForm','ObservableString','ObservableBoolean','ObservableNumber',...Object.keys(lib),src+';return {vmJobs,vmRecord,vmTile,vmRemainder,vmBlackout,vmContains,minuteSigns,secondSigns,clockText,tickClocks,activeBoards:vmLive,pending:guideQueue,fullPlan,joinArms,playlist,playing,advanceCaptions,drawText,clearText,setAudience,renderSolar,illuminate,updateViewers,boxes,live,layout,unpack,ownerAt,fits}')(world,system,MolangVariableMap,DebugText,DebugText,debugDrawer,CustomForm,ObservableString,ObservableString,ObservableString,...Object.values(lib))
  events.load();return api
 }
 function perm(states){return {getState:k=>states[k],withState:(k,v)=>perm({...states,[k]:v})}}
@@ -98,6 +123,12 @@ assert.equal(box().mode,0)
 assert.equal(box().list[0].group,1)
 place(-1117,'lds:timer');place(-1114,'lds:ped');place(-1113,'lds:round');place(-1112,'lds:right')
 assert.deepEqual(box().list.map(e=>e.group),[1,1,3,0,2])
+// Legacy cabinet fixture for quick-edit and countdown regression checks.
+function legacyBox(c){
+ c.pattern=lib.DEFAULT;c.plan=lib.compile(c.pattern);c.dirty=true
+}
+assert(box().plan.slots)
+legacyBox(box())
 await click(-1115);assert.equal(fields.length,3);fields[1].v='6';fields[2].v='4';action('保存并运行');action('确认')
 assert.equal(box().plan.total,40)
 const seen=box().list.map(()=>new Set())
@@ -217,6 +248,15 @@ api.illuminate(d,unit,0);assert.equal(shapes.size,0)
 unit.kind=6;api.illuminate(d,unit,327)
 assert.equal([...shapes][0].line.charCodeAt(0),0xeaa3)
 assert(Math.abs(projected([...shapes][0])-168)<1)
+blocks.set(unit.x,{typeId:unit.led.type})
+const pbrViewer={...watcher,graphicsMode:'Deferred'}
+api.updateViewers([watcher,pbrViewer])
+assert.deepEqual([...shapes][0].visibleTo,[watcher])
+api.updateViewers([pbrViewer]);assert.equal(shapes.size,0)
+pbrViewer.graphicsMode='Fancy'
+api.updateViewers([pbrViewer]);assert.equal(shapes.size,1)
+api.updateViewers([watcher])
+blocks.set(unit.x,{typeId:'lds:left'})
 api.illuminate(d,unit,0)
 unit.kind=5;api.illuminate(d,unit,3)
 assert.equal([...shapes][0].line.charCodeAt(0),0xeacd)
@@ -368,7 +408,7 @@ console.log('Solar isolation, timing, DDUI, 15 states, persistence and removal p
 
 near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
 near=true;system.currentTick=0;api=boot()
-place(0,'lds:box');place(1,'lds:ped');place(2,'lds:ped_button');place(3,'lds:ped_button');place(4,'lds:tram')
+place(0,'lds:box');legacyBox(box());place(1,'lds:ped');place(2,'lds:ped_button');place(3,'lds:ped_button');place(4,'lds:tram')
 const signal=x=>blocks.get(x).permutation.getState('lds:s')
 assert.equal(signal(1),1);assert.equal(signal(4),3)
 api=boot()
@@ -461,7 +501,7 @@ for(let mode=0;mode<=6;mode++){
  for(const c of '甲乙丙丁戊')assert(lines.includes(c))
 }
 console.log('LED arm four axes, both ends, pole removal and five screen modes passed')
-place(0,'lds:large_box')
+place(0,'lds:large_box');legacyBox(box())
 const buildGet=d.getBlock
 let tileReads=0
 d.getBlock=p=>{if(p.x>0)tileReads++;return buildGet(p)}
@@ -502,7 +542,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
 {
  near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
  near=true;system.currentTick=0;player.location={x:1,y:0,z:5};api=boot()
- place(0,'lds:box');const screen=place(1,'lds:screen')
+ place(0,'lds:box');legacyBox(box());const screen=place(1,'lds:screen')
  const msg='一二三四五六七八九十甲乙丙丁戊己庚辛'
  await click(1)
  fields[1].v=msg;fields[3].v=msg;fields[4].v='';fields[6].v='';fields[5].v='绿'.repeat(65)
@@ -609,7 +649,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
 {
  near=false;events.leave({playerId:'p'});records.clear();blocks.clear()
  near=true;system.currentTick=0;player.location={x:2,y:0,z:5};api=boot()
- place(0,'lds:box');place(1,'lds:timer');place(2,'lds:ped_column');place(3,'lds:led_arm')
+ place(0,'lds:box');legacyBox(box());place(1,'lds:timer');place(2,'lds:ped_column');place(3,'lds:led_arm')
  const number=x=>10*blocks.get(x).permutation.getState('lds:t')+blocks.get(x).permutation.getState('lds:u')
  const vertical=()=>screenShapes().sort((a,b)=>b.p.y-a.p.y).map(s=>s.line.slice(2)).join('')
  assert.equal(number(1),20);assert.equal(number(2),20)
@@ -913,10 +953,26 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  near=false;events.leave({playerId:'p'});assert.equal(shapes.size,0)
  near=true;api=boot();assert.equal(shapes.size,1)
  for(const [mode,symbol] of [[1,'\ueadc'],[2,'§c§lX'],[4,'\ueadd'],[5,'\ueade']]){
-  await edit(end);fields[0].v=mode;action('保存整屏');assert.deepEqual(lines(),[symbol]);timers[1]();all(mode===2?1:3)
+  await edit(end);fields[0].v=mode;action('保存整屏');assert.deepEqual(lines(),[symbol]);timers[1]();all(0)
   if(mode!==2)assert(Math.abs([...shapes][0].scale*246/(2.1*135)*28/32/2-.805)<.0001)
  }
- await edit(end);fields[0].v=7;action('保存整屏')
+ {
+  const now=Date.now
+  try{
+   Date.now=()=>Date.UTC(2026,11,27,11,31,23)
+   await edit(end);fields[0].v=10
+   assert(fields['显示秒'].visible.v&&!fields['日期后显示星期'].visible.v)
+   action('保存整屏');assert.deepEqual(lines(),['§f19:31:23'])
+   await edit(end);fields['显示日期（第二行）'].v=true
+   assert(fields['日期后显示星期'].visible.v)
+   fields['日期后显示星期'].v=true;fields['显示秒'].v=false;fields['时钟颜色'].v=1
+   action('保存整屏');assert.deepEqual(lines(),['§e§l19:31','§e2026年12月27日 星期日'])
+   Date.now=()=>Date.UTC(2026,11,27,16,0,0)
+   timers[1]();assert.deepEqual(lines(),['§e§l00:00','§e2026年12月28日 星期一'])
+   await edit(end);assert.equal(fields[0].v,10);assert(fields['日期后显示星期'].v)
+  }finally{Date.now=now}
+ }
+ await edit(end);fields[0].v=7;action('保存整屏');timers[1]()
  assert.deepEqual(lines(),['\ueab0','\uead2'])
  assert([...shapes][1].p.z>[...shapes][0].p.z)
  await edit(end);fields[0].v=3;assert(fields[3].visible.v&&!fields[1].visible.v&&!fields[15].visible.v);fields[3].v='120';action('保存整屏')
@@ -929,22 +985,22 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  await edit(end);fields.find(v=>v.title.startsWith('固定显示右侧')).v=true;action('保存整屏')
  assert.equal(lines()[0],'§'+lines()[0][1]+msg)
  await edit(end);action('复制已保存内容')
- await edit(end);action('清空整屏')
+ await edit(end);action('清空整屏');action('确认清空整屏')
  await edit(end);action('粘贴到此屏')
  assert(lines()[0].endsWith(msg))
  await edit(end);assert(fields.find(v=>v.title.startsWith('固定显示右侧')).v)
  await edit(end);action('粘贴并覆盖本屏内容')
  assert(lines()[0].endsWith(msg))
- await edit(end);action('清空整屏');assert.equal(records.size+shapes.size,0);all(0)
+ await edit(end);action('清空整屏');action('确认清空整屏');assert.equal(records.size+shapes.size,0);all(0)
  await edit(end);fields[0].setData(8)
  assert(fields['国标车道数'].visible.v);assert(!fields['第 8 车道'].visible.v)
  fields['国标车道数'].v=7;assert(fields['第 8 车道'].visible.v)
  fields['第 1 车道'].v=13;fields['第 8 车道'].v=14;fields['车道图案颜色'].v=2
  action('保存整屏');assert.equal(shapes.size,17);assert(lines().every(s=>/^§a[\uec00-\uecb4]$/.test(s)))
  await edit(end);assert.equal(fields['第 1 车道'].v,13);assert.equal(fields['第 8 车道'].v,14);action('复制已保存内容')
- await edit(end);action('清空整屏');assert.equal(shapes.size,0)
+ await edit(end);action('清空整屏');action('确认清空整屏');assert.equal(shapes.size,0)
  await edit(end);action('粘贴到此屏');assert.equal(shapes.size,17)
- await edit(end);action('清空整屏');assert.equal(shapes.size,0)
+ await edit(end);action('清空整屏');action('确认清空整屏');assert.equal(shapes.size,0)
  console.log('PASS VMS plate menu save reopen copy paste cleanup')
  for(let z=100;z<132;z++)for(let y=1;y<=6;y++)add(0,y,z,'east')
  const edge=d.getBlock({x:0,y:5,z:130})
@@ -965,7 +1021,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  fields[0].v=20;action('应用微调')
  assert.equal([...shapes][0].p.z,originalZ)
  console.log('PASS center shift, reopen, reset')
- await edit(edge);action('清空整屏');all(0);assert.equal(pins(),0)
+ await edit(edge);action('清空整屏');action('确认清空整屏');all(0);assert.equal(pins(),0)
  const corner=add(100,1,200)
  for(let x=100;x<228;x++)for(let y=1;y<=128;y++)if(x!==100||y!==1)add(x,y,200)
  await edit(corner);action('手动扩展与模型')
@@ -981,13 +1037,13 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  await edit(corner);action('手动扩展与模型')
  sizeField('向东').v='127';sizeField('向上').v='127';action('应用尺寸和模型')
  assert.equal(records.size,1);assert(lines().some(l=>l.endsWith('已有屏')))
- await edit(other);action('清空整屏')
+ await edit(other);action('清空整屏');action('确认清空整屏')
  await edit(corner);action('手动扩展与模型')
  sizeField('向东').v='127';sizeField('向上').v='127';sizeField('显示屏幕模型').v=false
  action('应用尺寸和模型')
  assert([...records.keys()].some(k=>k.endsWith('128,128,2')))
  const drainPanel=()=>{
-  for(let t=0;t<342;t++){writes=0;timers[1]();assert(writes<=48)}
+  for(let t=0;t<342&&timers[1];t++){writes=0;timers[1]();assert(writes<=48)}
  }
  drainPanel()
  assert.equal(glow(corner),13)
@@ -1002,12 +1058,66 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  sizeField('显示屏幕模型').v=true;action('应用尺寸和模型')
  drainPanel()
  assert.equal(glow(far),1)
- await edit(far);action('清空整屏');drainPanel();all(0)
+ await edit(far);fields[1].v='单格';fields[4].v=2
+ const beforeSplit=[...records],store=world.setDynamicProperty
+ world.setDynamicProperty=(k,v)=>{
+  if(k.endsWith(':227,128,200,1,1,2')&&v!==undefined)throw Error('simulated split failure')
+  store(k,v)
+ }
+ action('只设置点击的这一格')
+ world.setDynamicProperty=store
+ assert.deepEqual([...records],beforeSplit)
+ assert.equal(api.vmJobs.size,0)
+ assert(lines().some(l=>l.endsWith('大屏')))
+ action('只设置点击的这一格')
+ assert.equal(records.size,2)
+ assert.equal([...api.vmJobs].find(job=>job.retired).remaining,128,'only the detached strip needs clearing')
+ for(let i=0;i<3;i++){writes=0;timers[1]();assert(writes<=48)}
+ assert.equal(glow(far),3,'new single tile should not queue behind the 127x128 repaint')
+ drainPanel()
+ assert.equal(api.vmJobs.size,0,'split must drain the retired panel and both new jobs')
+ assert.equal(glow(far),3);assert.equal(glow(corner),1)
+ assert.equal(glow(d.getBlock({x:227,y:1,z:200})),0)
+ await edit(corner);action('清空整屏');action('确认清空整屏')
+ console.log('PASS 128x128 split cleanup and following light jobs')
+ await edit(far);action('清空整屏');action('确认清空整屏');drainPanel();all(0)
+ assert.equal(api.vmJobs.size,0)
  assert.equal(records.size,0)
  for(let x=100;x<228;x++)for(let y=1;y<=128;y++)blocks.delete(pos({x,y,z:200}))
  console.log('PASS manual 128x128, hide/show, far edge edit, 48 writes per tick and cleanup')
+ // The queued rectangle must be exactly the complement of the retained screen.
+ for(let face=0;face<4;face++){
+  const panel=api.vmRecord(d,-31,6,-40,21,12,face)
+  for(const i of [0,10,20,21*6,21*6+10,21*7-1,21*11,21*11+10,21*12-1]){
+   const keep=api.vmRemainder(panel,api.vmTile(panel,i))
+   api.vmBlackout(panel,keep)
+   assert.equal(api.vmJobs.size,1)
+   const [job]=api.vmJobs
+   assert.equal(job.remaining,21*12-keep.w*keep.h)
+   for(let j=0;j<21*12;j++){
+    const p=api.vmTile(panel,j)
+    assert.notEqual(api.vmContains(keep,p),api.vmContains(job,p))
+   }
+   api.vmJobs.delete(job)
+  }
+ }
+ timers[1]()
+ console.log('PASS 36 split positions across all faces, no skipped or duplicated cells')
  const banner=add(60,3)
  for(let x=61;x<68;x++)add(x,3)
+ await edit(banner);fields[1].v='  未保存';fields[6].v=true;fields[7].v='第二屏'
+ move('轮播页',2,'置顶')
+ fields[0].v=8;fields['国标车道数'].v=7;fields['第 8 车道'].v=14
+ fields[0].v=10;fields['显示日期（第二行）'].v=true;fields['日期后显示星期'].v=true
+ for(const path of [['手动扩展','返回'],['智能模板','添加模板','取消','放弃修改'],['连接控制箱','返回'],['设置道路路况','返回']]){
+  path.forEach(action)
+  assert.equal(fields[0].v,10);assert(fields['日期后显示星期'].v)
+  assert.equal(fields['第 8 车道'].v,14)
+  assert.equal(fields[1].v,'第二屏');assert.equal(fields[7].v,'  未保存')
+  assert(fields[6].v);assert.equal(records.size,0)
+ }
+ action('取消');await edit(banner);assert.equal(fields[1].v,'')
+ console.log('PASS unsaved board draft, reordered pages, nested templates, clock, hidden lanes and cancel')
  await edit(banner);fields[1].v='这么近那么美';fields[2].v='周末到江北';fields[6].v=true;fields[7].v='下一屏';fields[5].v=true;action('保存整屏')
  api.updateViewers([player])
  const big=[...shapes][0]
@@ -1020,9 +1130,13 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  assert(fields[7].visible.v)
  fields[0].v=1;assert(!fields[7].visible.v&&!fields[3].visible.v&&!fields[1].visible.v)
  fields[0].v=0;assert(fields[7].visible.v&&fields[1].v==='这么近那么美')
+ assert.equal(move('轮播页',1,'下移'),2)
+ assert.deepEqual([fields[7].v,fields[8].v],['这么近那么美','周末到江北'])
+ assert.equal(move('轮播页',2,'置顶'),1)
+ assert(orders.get('轮播页').buttons[0].options.disabled.v)
  fields[5].v=false;action('保存整屏')
  assert.deepEqual(lines(),['§c这么近那么美','§c周末到江北'])
- await edit(banner);action('清空整屏')
+ await edit(banner);action('清空整屏');action('确认清空整屏')
  // Native text editor: actual panel inputs, preview, validation, persistence and shape reuse.
  await edit(banner)
  fields[1].v='前方施工，请减速慢行，施工结束'
@@ -1032,6 +1146,10 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  fields[32].v='减速';fields[34].v=2
  const expected='§f前方§r§c§l施工§r§f，请§r§e减速§r§f慢行，施工结束'
  assert(formLabels.some(x=>x?.v?.includes(expected)))
+ assert.equal(move('样式',1,'下移'),2)
+ assert.deepEqual(fields.slice(32,36).map(v=>v.v),['施工',1,1,true])
+ fields[27].v=0;assert(!orders.get('样式').visible.v)
+ fields[27].v=1;move('样式',2,'上移')
  fields[28].v='§l';action('保存整屏');assert.equal(records.size,0)
  fields[28].v='施工';action('保存整屏')
  assert.equal(shapes.size,1)
@@ -1040,13 +1158,29 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  assert.equal(fields[28].v,'施工')
  fields[26].v=false;action('保存整屏')
  assert.deepEqual(lines(),['§f前方施工，请减速慢行，施工结束'])
- await edit(banner);action('清空整屏')
+ await edit(banner);action('清空整屏');action('确认清空整屏')
  console.log('PASS rich DDUI, preview, unsafe input, reopen and disable')
 
  await edit(banner);action('智能模板与轮播')
  action('添加模板')
  const fieldBy=k=>fields.find(v=>v.title.startsWith(k))
  fields[2].v=9
+ {
+  fieldBy('区域 1 · 文字').v='甲'
+  fieldBy('区域 1 · 调整排版').v=true
+  fieldBy('区域 1 · 比例').v='12'
+  fieldBy('区域 2 · 来源').v=1
+  fieldBy('区域 2 · 信号前缀').v='乙'
+  fieldBy('区域 2 · 信号方向').v=6
+  move('分区',2,'左移')
+  assert.equal(fieldBy('区域 1 · 信号前缀').v,'乙')
+  assert.equal(fieldBy('区域 1 · 信号方向').v,6)
+  assert.equal(fieldBy('区域 2 · 比例').v,'12')
+  fieldBy('上下分区').v=true;move('分区',1,'下移')
+  assert.equal(fieldBy('区域 1 · 文字').v,'甲')
+  assert.equal(fieldBy('区域 2 · 信号前缀').v,'乙')
+  action('取消');action('添加模板');fields[2].v=9
+ }
  const realNow=Date.now
  try{
   Date.now=()=>Date.UTC(2026,11,31,15,59,59)
@@ -1140,6 +1274,10 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  await edit(banner);action('智能模板与轮播');action('1　')
  fields[2].v=15;fields['国标车道数'].v=2
  fieldBy('时段内 · 第 1').v=2;fields['第 1 车道'].v=0
+ move('国标车道',1,'右移')
+ assert.equal(fieldBy('时段内 · 第 2').v,2)
+ assert.equal(fields['第 2 车道'].v,0)
+ move('国标车道',2,'移至最左')
  fieldBy('生效时段').v='22:00-02:00,07:00-09:00'
  fieldBy('仅周一').v=true
  try{
@@ -1161,10 +1299,34 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  for(let j=0;j<10;j++){
   action(j?'添加模板':'1　')
   fields[2].v=j===1?7:0
+  if(!j){
+   fieldBy('车道 1').v=7;fieldBy('各车道偏移').v='-10,25,0,5'
+   fieldBy('车道 1 · 控制').v=2
+   fieldBy('车道 1 · 信号方向').v=4
+   fieldBy('车道 2 · 控制').v=1
+   fieldBy('车道 2 · 时段').v='22:00-06:00'
+   move('控制车道',1,'右移')
+   assert.equal(fieldBy('车道 2 · 信号方向').v,4)
+   assert.equal(fieldBy('车道 2 · 控制').v,2)
+   assert.equal(fieldBy('车道 1 · 时段').v,'22:00-06:00')
+   assert.equal(fieldBy('车道 1 · 控制').v,1)
+   assert.equal(fieldBy('车道 2').v,7)
+   assert.equal(fieldBy('各车道偏移').v,'25,-10,0,5')
+   move('控制车道',2,'左移')
+   fieldBy('车道 1 · 控制').v=fieldBy('车道 2 · 控制').v=0
+   fieldBy('车道 1').v=0;fieldBy('各车道偏移').v=''
+  }
   fields[1].v=String(2+j)
   action('确定并回到列表')
  }
  assert(!Object.keys(buttons).some(k=>k.startsWith('添加模板')))
+ action('调整模板顺序');move('模板',2,'置顶');action('取消')
+ assert.equal(fields[2].v,0)
+ action('调整模板顺序');move('模板',10,'置顶');action('确定顺序并返回')
+ assert.equal(fields[2].v,1)
+ action('调整模板顺序');move('模板',1,'下移');action('确定顺序并返回')
+ assert.equal(fields[2].v,0)
+ action('调整模板顺序');move('模板',3,'上移');action('确定顺序并返回')
  action('2　');action('保存并上移')
  action('保存并应用')
  const data=JSON.parse([...records.values()][0])
@@ -1219,10 +1381,94 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  await edit(banner);action('设置道路路况')
  fields[0].v='中路';fields[1].v=3;fields[2].v='18';action('保存路况')
  assert.equal(JSON.parse(records.get('ldroad1:中路')).minutes,18)
+ records.set('ldroad1:环路',JSON.stringify({id:'环路',level:2,minutes:10,meters:500}))
+ await edit(banner);action('智能模板与轮播');action('1　');fields[2].v=1
+ fieldBy('道路 1').v=1;fieldBy('道路 2').v=2
+ move('道路',2,'上移')
+ assert.equal(fieldBy('道路 1').v,2);assert.equal(fieldBy('道路 2').v,1)
+ action('取消');action('放弃修改')
+ records.delete('ldroad1:环路')
+ console.log('PASS sorting pages, styles, timed lanes, offsets, roads, zones, ten templates and fixed selection')
  records.delete('ldroad1:中路')
+ {
+  const [key,raw]=[...records.entries()].find(([k])=>k.startsWith('vb1:'))
+  const cfg=JSON.parse(raw)
+  await edit(banner);action('智能模板与轮播');action('调整模板顺序')
+  move('模板',2,'置顶')
+  const other=JSON.stringify({...cfg,lock:!cfg.lock})
+  records.set(key,other);action('确定顺序并返回')
+  assert.equal(records.get(key),other)
+  records.set(key,raw)
+  await edit(banner);action('智能模板与轮播');action('天气、时段')
+  assert(!fieldBy('雨天限速').visible.v&&!fieldBy('行动提示').visible.v)
+  fieldBy('临时事件').v=1
+  fieldBy('从应用').v='2';fieldBy('持续分钟').v='5'
+  try{
+   Date.now=()=>1000;action('确定')
+   Date.now=()=>11000;action('保存并应用')
+   const g=JSON.parse(records.get(key)).guide
+   assert.equal(g.start,131000);assert.equal(g.end,431000);assert(!g.pendingEvent)
+  }finally{Date.now=realNow}
+  await edit(banner);fieldBy('亮屏').v=false;action('保存整屏')
+  await edit(banner);action('智能模板与轮播');action('保存并应用')
+  assert.equal(JSON.parse(records.get(key)).enabled,false)
+  await edit(banner);fields[1].v='未提交';action('文字居中微调');action('返回')
+  assert.equal(fields[1].v,'未提交')
+  action('复制已保存内容')
+  const off=records.get(key)
+  await edit(banner);fieldBy('亮屏').v=true;action('保存整屏')
+  await edit(banner);action('粘贴并覆盖')
+  assert.equal(JSON.parse(records.get(key)).enabled,true)
+  await edit(banner);action('复制已保存内容')
+  await edit(banner);fieldBy('亮屏').v=false;action('保存整屏')
+  await edit(banner);action('粘贴并覆盖')
+  assert.equal(JSON.parse(records.get(key)).enabled,false)
+  assert.equal(records.get(key),off)
+  console.log('PASS paste preserves target power both ways and calibration back restores draft')
+  await edit(banner);fields[0].v=8
+  assert(!fieldBy('按灯色').visible.v)
+  fields[0].v=10;fieldBy('亮屏').v=true;action('切换到普通整屏')
+  assert.equal(JSON.parse(records.get(key)).guide.enabled,false)
+  assert.equal(JSON.parse(records.get(key)).guide.items.length,10)
+  assert.equal(api.secondSigns.size,1)
+  await edit(banner);action('清空整屏');action('取消')
+  assert(records.has(key))
+  console.log('PASS stale draft protection, delayed event, power, clock switch and clear cancellation')
+ }
  console.log('PASS board entry: ten slots, reorder, toggle, manual road')
 
- await edit(banner);action('清空整屏')
+ await edit(banner);action('清空整屏');action('确认清空整屏')
+ // Round-trip every entry from the DDUI selector to saved data and live rows.
+ {
+  records.set('ldroad1:中路',JSON.stringify({id:'中路',level:1,minutes:5,meters:1800}))
+  const read=()=>JSON.parse([...records.entries()].find(([key])=>key.startsWith('vb1:'))[1])
+  for(const [id,name] of lib.boardTypes.entries()){
+   await edit(banner);action('智能模板与轮播');action('添加模板')
+   fields[2].v=id
+   if([1,3,4].includes(id))fieldBy('道路 1').v=1
+   if(id===9)fieldBy('区域 1 · 文字').v='分区'
+   if([10,11,12,13].includes(id))fieldBy('文字或行动').v='测试'
+   if(id===15)fieldBy('时段内 · 第 1').v=1
+   action('确定并回到列表');action('保存并应用')
+   assert.equal(read().guide.items[0].type,id,name)
+   assert(shapes.size>0,name)
+   await edit(banner);action('智能模板与轮播');action('1　')
+   assert.equal(fields[2].v,id,name)
+   action('取消');action('放弃修改');action('清空整屏');action('确认清空整屏')
+   assert.equal(shapes.size,0,name)
+  }
+  records.delete('ldroad1:中路')
+  for(let style=0;style<=10;style++){
+   await edit(banner);fields[0].v=style
+   if(!style||style===6)fields[1].v='测试'
+   action('保存整屏')
+   assert.equal(read().style,style);assert(shapes.size>0,'preset '+style)
+   await edit(banner);assert.equal(fields[0].v,style)
+   action('清空整屏');action('确认清空整屏')
+   assert.equal(shapes.size,0)
+  }
+  console.log('PASS 16 guide types and 11 screen presets: select, apply, render, reopen, clear')
+ }
  for(let mode=0;mode<=6;mode++){
   const plan=api.fullPlan([['甲乙丙丁戊','己庚辛壬癸'],['','末']],mode,1,0,true,3)
   const frames=Array.from({length:plan.count},(_,i)=>lib.captionFrame(plan,i))
@@ -1241,8 +1487,8 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  }
  await edit(nextTile);fields[1].v='单';action('保存整屏')
  assert.equal(records.size,2)
- await edit(solo);assert.equal(fields[7].v,'乙');action('清空整屏')
- await edit(nextTile);action('清空整屏')
+ await edit(solo);assert.equal(fields[7].v,'乙');action('清空整屏');action('确认清空整屏')
+ await edit(nextTile);action('清空整屏');action('确认清空整屏')
  const lockedFirst=add(263,3),lockedSecond=add(264,3)
  await edit(lockedFirst);fields[1].v='保留';action('保存整屏')
  await edit(lockedSecond);action('锁定整屏尺寸')
@@ -1253,15 +1499,15 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  assert.deepEqual([...records.entries()][0],savedLock)
  await edit(separate);fields[1].v='独立';action('保存整屏')
  assert.equal(records.size,2);assert.deepEqual([...records.entries()][0],savedLock)
- await edit(separate);action('清空整屏')
- await edit(lockedFirst);action('清空整屏')
+ await edit(separate);action('清空整屏');action('确认清空整屏')
+ await edit(lockedFirst);action('清空整屏');action('确认清空整屏')
  console.log('PASS locked 2x1, adjacent independent, blank save preserved bytes')
  const leftTile=add(50,3),rightTile=add(51,3)
  await edit(leftTile);fields[1].v='原';action('保存整屏')
  await edit(rightTile);fields[1].v='新';action('只设置点击的这一格')
  assert.deepEqual(lines().sort(),['§c原','§c新'].sort())
- await edit(leftTile);action('清空整屏')
- await edit(rightTile);action('清空整屏')
+ await edit(leftTile);action('清空整屏');action('确认清空整屏')
+ await edit(rightTile);action('清空整屏');action('确认清空整屏')
  console.log('Independent adjacent tiles and five-page loop passed')
  console.log('VMS backlight: all hues, dawn/dusk, blink, saved power switch, sign presets, split, clear and 192-tile batching passed')
  assert.equal(records.size+shapes.size+api.playing.size,0)
@@ -1356,6 +1602,7 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  place(0,'lds:box');place(1,'lds:round')
  place(96,'lds:box');place(97,'lds:through')
  const at=x=>[...api.boxes.values()].find(c=>c.p.x===x)
+ legacyBox(at(0));legacyBox(at(96))
  const meta=x=>JSON.parse(records.get('jt:'+at(x).id)||'{}')
  const tools=async x=>{await click(x);action('路口工具')}
  await click(0);fields[1].v='38';fields[2].v='12';action('保存并运行')
@@ -1368,6 +1615,20 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  assert.equal(meta(0).name,'临东大道一号')
  await tools(0);action('保存为常用模板');fields[0].v='干线 120';action('保存模板')
  assert.equal(JSON.parse(records.get('jt_templates'))[0].pattern,lib.standard(38,12))
+ await tools(96);action('保存为常用模板');fields[0].v='支路';action('保存模板')
+ await tools(0);action('粘贴');action('调整常用模板顺序')
+ move('常用模板',2,'上移')
+ assert.equal(JSON.parse(records.get('jt_templates'))[0].name,'干线 120')
+ action('保存模板顺序')
+ assert.equal(JSON.parse(records.get('jt_templates'))[0].name,'支路')
+ await click(0);action('高级设置')
+ const previous=at(0).pattern
+ move('配时阶段',4,'置顶')
+ assert.equal(fields[3].v.split(' / ')[0],previous.split(' / ')[3])
+ action('配时预览');assert.equal(at(0).pattern,previous)
+ action('返回修改');assert.equal(fields[3].v.split(' / ')[0],previous.split(' / ')[3])
+ action('返回控制箱');assert.equal(at(0).pattern,previous)
+ console.log('PASS shared templates and phase draft, preview, return, cancel')
  await tools(0);action('复制当前')
  await tools(96);action('粘贴');fields[1].v=1;action('预览并体检')
  assert.equal(at(96).plan.total,76)
@@ -1396,6 +1657,8 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  near=false;events.leave({playerId:'p'});near=true;api=boot();advance(36)
  assert.equal(at(96).offset,84);assert.equal(meta(0).name,'临东大道一号')
  await tools(96);action('粘贴');action('预览并体检')
+ assert(formLabels.some(t=>t.includes('支路')));action('取消')
+ await tools(96);action('粘贴');fields[0].v=1;action('预览并体检')
  assert(formLabels.some(t=>t.includes('干线 120')));action('取消')
  console.log('Cabinet UI: cancel, named template, copy/rotate, history, 400 m wave, rollback, restart passed')
 
@@ -1407,9 +1670,11 @@ console.log('71 blocks in 4 runs, 41 chars, zero steady reads/writes, flash, spl
  await click(0);action('绑定情报板');await click(3);action('取消')
  await click(0);action('绑定情报板');await click(3);action('确认联动')
  await click(3);action('更换控制箱');action('返回');action('解除控制箱联动')
- await click(3);action('连接控制箱')
+ await click(3);fields[1].v='绑定时保留';action('连接控制箱')
  const boxName=Object.keys(buttons).find(k=>k!=='返回')
  assert(boxName);action(boxName)
+ assert(buttons['更换控制箱']);assert.equal(fields[1].v,'绑定时保留')
+ action('取消')
  await click(3);assert(buttons['更换控制箱']);action('解除控制箱联动')
  console.log('PASS both board link shortcuts, cancel and unlink')
  await tools(0);action('情报板联动');action('保存并点选');await click(3);action('确认联动')
@@ -1454,3 +1719,32 @@ for(const w of [1,2,4,8,10,12,32,64])for(const h of [1,2,4])for(const mode of [1
  }
 }
 console.log('PASS 1152 horizontal marquee cases: width, start/end, Unicode, both directions, loop and full height')
+
+
+{
+ records.clear();blocks.clear();near=true;system.currentTick=0
+ player.isSneaking=false;player.hasTag=()=>true;player.location={x:0,y:0,z:0}
+ world.getAllPlayers=()=>[player];d.getBlock=p=>blocks.get(p.x)
+ api=boot()
+ place(0,'lds:box');place(1,'lds:through')
+ assert.equal(box().pattern,lib.windowPreset())
+ const field=name=>fields.find(f=>f.title===name)
+ await click(0);action('独立放行');field('路口布局').v=2;action('早高峰')
+ action('预览并检查');assert(formLabels.some(l=>String(l).includes('07:00 起')))
+ action('返回修改');field('相位方案 1').v='B0-12 F0-12'
+ action('预览并检查');assert(formLabels.some(l=>String(l).includes('清空不足')))
+ assert(!Object.keys(buttons).some(k=>k.startsWith('确认')))
+ action('返回修改');field('相位方案 1').v='A0-30 D0-18 C20-30/B0-10/F0-12 G0-12/H0-14'
+ action('预览并检查');action('确认应用')
+ const saved=box().pattern
+ assert.equal(box().plan.slots.length,4)
+ assert(saved.includes('A0-30 D0-18'))
+ near=false;events.leave({playerId:'p'});near=true;api=boot();advance(1)
+ assert.equal(box().pattern,saved)
+ await click(0);action('简易配时');action('丁字路口')
+ assert.equal(field('东西 · 直行').v,false)
+ field('哪一侧没有道路？').v=0
+ assert.equal(field('东西 · 直行').v,true)
+ assert.equal(field('南北 · 直行').v,false)
+ console.log('PASS W1 new box, DDUI, conflict block, edits, persistence and T orientation')
+}

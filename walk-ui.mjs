@@ -11,7 +11,11 @@ beforeEvents:{playerInteractWithBlock:event('click')},getAbsoluteTime:()=>t,getA
 getDynamicPropertyIds:()=>[...records.keys()],getDimension:()=>d,getDynamicProperty:k=>records.get(k),setDynamicProperty:(k,v)=>v===undefined?records.delete(k):records.set(k,v)}
 const system={beforeEvents:{startup:event("startup")},currentTick:0,clearRun:n=>delete timers[n],run:f=>f(),runInterval:(f,n)=>{timers[n]=f;return n}}
 const formLabels=[]
-class CustomForm {constructor(){formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options,o){v.visible=o?.visible;v.label=k;fields.push(v)} textField(k,v,o){v.visible=o?.visible;v.label=k;fields.push(v)} toggle(k,v,o){v.visible=o?.visible;v.label=k;fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
+let sortRow
+class CustomForm {
+ slider(label,cursor,min,max,opts){sortRow={label,cursor,max,visible:opts.visible}}
+ multiButtonRow(row){sortRow.buttons=row}
+ constructor(){formLabels.length=0;fields.length=0;for(const k in buttons)delete buttons[k]}label(s){formLabels.push(s)} dropdown(k,v,options,o){v.visible=o?.visible;v.label=k;fields.push(v)} textField(k,v,o){v.visible=o?.visible;v.label=k;fields.push(v)} toggle(k,v,o){v.visible=o?.visible;v.label=k;fields.push(v)} button(s,f){buttons[s]=f} close(){} show(){}}
 class ObservableString {
  constructor(v){this.value=v}
  get v(){return this.value}
@@ -61,6 +65,29 @@ for(const name of ['十字路口','丁字路口','单向道路','铁路道口','
  action('预览并检查');assert(formLabels.some(l=>typeof l==='string'&&l.includes('体检')),name)
  action('返回修改');action('取消并返回');assert.equal(c.pattern,original)
 }
+for(const name of ['十字路口','丁字路口','单向道路','铁路道口','自定义路口']){
+ await click(0);action('简易配时');action(name)
+ if(name==='单向道路'){
+  formValue('横穿道路的行人').v=true
+  formValue('行车方向').v=0
+ }
+ formValue('调整放行阶段').v=true
+ assert(sortRow.visible.v,name)
+ sortRow.cursor.v=sortRow.max.v
+ const first=sortRow.max.v
+ sortRow.buttons[2].onClick()
+ assert.equal(sortRow.cursor.v,1)
+ action('预览并检查')
+ const rows=formLabels.filter(l=>typeof l==='string'&&l.includes(' → 全红 '))
+ assert.equal(rows.length,first,name)
+ if(name==='单向道路')assert(rows[0].includes('东西 · 行人'))
+ action('返回修改')
+ assert.equal(c.pattern,original)
+ action('预览并检查')
+ assert.deepEqual(formLabels.filter(l=>typeof l==='string'&&l.includes(' → 全红 ')),rows)
+ action('取消');assert.equal(c.pattern,original)
+}
+console.log('PASS phase ordering and preview round-trip for all five configurable junction types')
 await click(0);action('简易配时');action('十字路口')
 const groups=c.list.map(e=>e.group)
 assert.equal(formValue('直左同时放行').v,false)
@@ -95,6 +122,46 @@ for(const kind of [1,2,3,4]){
  assert.throws(()=>lib.simplePlan(v),/同方向/)
 }
 console.log('PASS paired DDUI, preview, return, apply, countdown, restore')
+{
+ const prior=c.pattern
+ await click(0);action('简易配时')
+ formValue('调整放行阶段').v=true
+ assert(sortRow.visible.v);assert.equal(sortRow.max.v,4)
+ formValue('直左同时放行').v=true
+ assert.equal(sortRow.max.v,2)
+ sortRow.cursor.v=2;sortRow.buttons[2].onClick()
+ action('预览并检查');assert.equal(c.pattern,prior)
+ action('返回修改');action('预览并检查');action('确认冲突提示并应用')
+ assert.deepEqual(c.plan.rows.map(r=>r.g),[4,0])
+ assert.deepEqual(c.list.map(e=>e.group),groups)
+ assert.equal(c.plan.total,50)
+ const rotated=lib.compile(lib.rotateTiming(c.pattern,0,1).pattern)
+ assert.deepEqual(rotated.rows.map(r=>r.g),[0,4])
+ const serialized=JSON.parse(c.pattern.slice(3))
+ for(const bad of [0,8,-1])assert.throws(()=>lib.simplePlan([...serialized.slice(0,17),0,1,2,3,4,5,6,bad]),/顺序/)
+ for(let t=0;t<100;t++){
+  const frame=new Uint16Array(8)
+  lib.frame(c.plan,t,0,0,frame)
+  assert.equal(frame[4],frame[5]);assert.equal(frame[0],frame[1])
+  assert.equal(frame[4]>=160&&frame[4]!==319,t<46)
+ }
+ await click(0);action('简易配时')
+ formValue('直左同时放行').v=false
+ action('预览并检查');action('确认应用')
+ assert.deepEqual(c.plan.rows.map(r=>r.g),[4,5,0,1])
+ assert.equal(c.plan.total,79)
+ const beforeReset=c.pattern
+ await click(0);action('简易配时')
+ action('恢复默认放行顺序')
+ action('预览并检查');assert.equal(c.pattern,beforeReset)
+ action('确认应用')
+ assert.deepEqual(c.plan.rows.map(r=>r.g),[0,1,4,5])
+ assert.deepEqual(JSON.parse(c.pattern.slice(3)),JSON.parse(beforeReset.slice(3)).slice(0,17))
+ assert.deepEqual(c.list.map(e=>e.group),groups)
+ console.log('PASS restoring default sequence preserves timing and channel bindings')
+ console.log('PASS reorder paired stages, preview, rotation and invalid permutation')
+}
+
 await click(0);action('设置人行横道')
 const sense=formValue('按按钮申请')
 assert(sense.v)

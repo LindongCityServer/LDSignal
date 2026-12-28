@@ -52,7 +52,7 @@ def column(root,put,blocks,names,perms,terrain,src,sprites,digits):
         for seg,(dx,dy) in zip('abcdefg',[(0,1.5),(.74,.75),(.74,-.75),(0,-1.5),(-.74,-.75),(-.74,.75),(0,0)]):
             term=' || '.join(f'{q} == {j}' for j,pattern in enumerate(digits[:16 if side=='t' else 10]) if seg in pattern)
             gate=f'{t} > 0' if side=='t' else f'({t} > 0 || {u} > 0)'
-            for col,cond in [(2,f'{s} == 1'),(3,f'{s} >= 2')]:
+            for col,cond in [(2,f'{s} == 1'),(3,f'({s} >= 2 || ({s} == 0 && {t} == 0 && {u} >= 1 && {u} <= 3))')]:
                 panel(side+seg+str(col),(x+dx)*.60,18+dy*.60,(1.21 if dx==0 else .32)*.60,(.33 if dx==0 else 1.23)*.60,uv(67+14*col,212,6,6),f'{cond} && {gate} && ({term})')
     model=dict(description=dict(identifier=geo,texture_width=256,texture_height=256,visible_bounds_width=2,visible_bounds_height=2,visible_bounds_offset=[0,.75,0]),bones=bones)
     from copy import deepcopy
@@ -70,7 +70,7 @@ def column(root,put,blocks,names,perms,terrain,src,sprites,digits):
                 c['origin'][axis]=round(new+(c['origin'][axis]-old)*2.75,5)
                 c['size'][axis]=round(c['size'][axis]*2.75,5)
     put('RP/models/blocks/ped_column.geo.json',{'format_version':'1.21.0','minecraft:geometry':[model,tall]})
-    desc=dict(identifier=ident,menu_category=dict(category='construction',group='lds:signals'),traits={'minecraft:placement_direction':dict(enabled_states=['minecraft:cardinal_direction'],y_rotation_offset=180)},states={'lds:s':[0,1,2,3,4],'lds:t':list(range(16)),'lds:u':list(range(10))})
+    desc=dict(identifier=ident,menu_category=dict(category='construction',group='lds:signals'),traits={'minecraft:placement_direction':dict(enabled_states=['minecraft:cardinal_direction'],y_rotation_offset=180)},states={'lds:s':[0,1,2,3],'lds:t':list(range(16)),'lds:u':list(range(10))})
     hit=dict(origin=[-8,0,-2],size=[16,16,4])
     comp={'minecraft:geometry':dict(identifier=geo,bone_visibility=vis),'minecraft:material_instances':{'*':dict(texture='ld_column',render_method='opaque',face_dimming=False,ambient_occlusion=0.0)},'minecraft:selection_box':hit,'minecraft:collision_box':[hit],'minecraft:light_dampening':0}
     desc['states']['lds:tall']=[False,True]

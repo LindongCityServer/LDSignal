@@ -3,11 +3,11 @@ import fs from 'node:fs'
 import assert from 'node:assert/strict'
 const {compile,frame,states,DEFAULT,kinds}=lib
 const mask=['abcdef','bc','abdeg','abcdg','bcfg','acdfg','acdefg','abc','abcdefg','abcdfg','abcefg','cdefg','adef','bcdeg','adefg','aefg']
-let total=0
+
 for(const type of [...kinds,'lds:box','lds:large_box']){
  const k=type.split(':')[1]
  const b=JSON.parse(fs.readFileSync('BP/blocks/'+k+'.json'))['minecraft:block']
- total+=Object.values(b.description.states||{}).reduce((n,v)=>n*v.length,4)
+
  const geo=JSON.parse(fs.readFileSync('RP/models/blocks/'+k+'.geo.json'))['minecraft:geometry'][0]
  const names=geo.bones.map(b=>b.name)
  const vis=Object.entries(b.components['minecraft:geometry'].bone_visibility||{}).map(([name,s])=>{
@@ -16,19 +16,20 @@ for(const type of [...kinds,'lds:box','lds:large_box']){
  })
  if(k.endsWith('box')||k==='screen'||k==='ped_button')continue
  if(k==='ped_column'){
-  for(let s=0;s<5;s++)for(let n=0;n<=159;n++){
+  assert.deepEqual(b.description.states['lds:s'],[0,1,2,3])
+  for(let s=0;s<4;s++)for(let n=0;n<=159;n++){
    const t=Math.floor(n/10),u=n%10
    const q={block_state:key=>({'lds:s':s,'lds:t':t,'lds:u':u})[key]}
    const shown=vis.filter(([,fn])=>fn(q)).map(([name])=>name)
    const expected=s&&s<4?[['','stop','walk','step'][s]]:[]
-   if(n&&s)for(const [side,i] of t?[['t',t],['u',u]]:[['u',u]])for(const seg of mask[i])expected.push(side+seg+(s===1?2:3))
+   if(n&&(s||n<=3))for(const [side,i] of t?[['t',t],['u',u]]:[['u',u]])for(const seg of mask[i])expected.push(side+seg+(s===1?2:3))
    assert.deepEqual(shown.sort(),expected.sort())
   }
   continue
  }
  if(kinds.indexOf(type)>=12){
   assert.deepEqual(b.description.states['lds:s'],[0,1,2,3])
-  assert.deepEqual(b.permutations.slice(3).map(p=>p.components['minecraft:material_instances']['*'].texture),['ld_strip1','ld_strip2','ld_strip3'])
+  assert.deepEqual(b.permutations.slice(3,6).map(p=>p.components['minecraft:material_instances']['*'].texture),['ld_strip1','ld_strip2','ld_strip3'])
   continue
  }
  if(k==='tram'){for(let n=0;n<=5;n++)assert.deepEqual(vis.filter(([,fn])=>fn({block_state:()=>n})).map(([k])=>k),n?[[null,'stop','transition','go3','go4','go5'][n]]:[]);continue}
@@ -67,7 +68,26 @@ for(let i=4;i<=159;i++){
  frame(plan,i*2,0,0,arr);assert.equal(arr[0],327)
 }
 assert.throws(()=>compile('160 GR------'))
+const blockFiles=fs.readdirSync('BP/blocks').filter(f=>f.endsWith('.json'))
+const total=blockFiles.reduce((sum,file)=>{
+ const d=JSON.parse(fs.readFileSync('BP/blocks/'+file))['minecraft:block'].description
+ const traits=Object.values(d.traits??{}).flatMap(t=>t.enabled_states)
+ const multiplier=traits.reduce((n,id)=>{
+  const length={'minecraft:cardinal_direction':4,'minecraft:block_face':6}[id]
+  assert(length,'Count new placement trait '+id)
+  return n*length
+ },1)
+ return sum+Object.values(d.states??{}).reduce((n,v)=>n*v.length,multiplier)
+},0)
+assert(total<=18065,'Exceeded LD Signal 1.8.27 state budget: '+total)
 console.log('Verified all visible bones, 4–159 s, phases and '+total+' permutations')
+for(const name of ['arm_x','led_arm']){
+ const variant=JSON.parse(fs.readFileSync('RP/models/blocks/'+name+'.geo.json'))['minecraft:geometry'].find(g=>g.description.identifier.endsWith('_diagonal'))
+ const [beam]=variant.bones[0].cubes
+ assert.equal(variant.bones[0].cubes.length,1)
+ assert(Math.abs(beam.size[0]-16*Math.SQRT2)<1e-6)
+ assert.equal(beam.origin[0],-beam.size[0]/2)
+}
 
 const its=['camera','flash','dome','rsu','radar','lidar'].map(k=>'lds:its_'+k)
 const catalog=JSON.parse(fs.readFileSync('BP/item_catalog/crafting_item_catalog.json'))['minecraft:crafting_items_catalog'].categories[0]
@@ -235,10 +255,10 @@ for(const id of catalog.groups[0].items){
   continue
  }
  if(['pole','arm_x'].includes(k)){
-  if(k==='pole')assert(!block.description.states&&!block.description.traits&&!block.permutations)
+  if(k==='pole')assert.deepEqual(block.description.states,{'lds:diagonal':[false,true]})
   else{
-   assert.deepEqual(block.description.states,{'lds:ns':[false,true]})
-   assert.equal(block.permutations.length,1)
+   assert.deepEqual(block.description.states,{'lds:ns':[false,true],'lds:diagonal':[false,true]})
+   assert.equal(block.permutations.length,2)
    assert.deepEqual(block.permutations[0].components['minecraft:transformation'].rotation,[0,90,0])
    assert(!fs.existsSync('BP/blocks/arm_z.json'))
   }

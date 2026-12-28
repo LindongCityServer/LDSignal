@@ -6,6 +6,7 @@ export const channels='ABCDEFGH'
 export const kinds=['round','left','through','right','uturn','ped','timer','bike','bike_left','screen','ped_button','tram','led_pole','led_arm','led_tile','road_stud','ped_column'].map(k=>'lds:'+k)
 export const titles=['圆盘','左转','直行','右转','掉头','行人','读秒','非机动车','左转非机动车','联动提示屏','行人控制钮','有轨电车专用信号灯','LED 信号灯竖杆','LED 信号灯横臂','发光地砖','发光道钉','立柱式行人信号灯']
 export function compile(text){
+ if(text.startsWith('W1:'))return compileWindows(text)
  if(text.startsWith('S1:'))return simplePlan(JSON.parse(text.slice(3)))
  const rows=text.toUpperCase().split(/[/;；]/).map(token=>{
    const m=/^\s*(\d{1,3})\s+([GR-]{8})\s*$/.exec(token)
@@ -33,6 +34,7 @@ export function compile(text){
 // 320 amber, 321 green blank, 322..324 green blink gap with digits.
 export function frame(plan,t,mode,offset,out){
  if(mode!==0){out.fill(mode===1?(t%2?0:320):mode===2?319:0);return}
+ if(plan.slots)return windowFrame(plan,t,offset,out)
  if(plan.simple)return simpleFrame(plan,t,offset,out)
  let second=(Math.floor(t/2)+offset)%plan.total
  for(const row of plan.rows){
@@ -199,9 +201,13 @@ export const junctions=['十字路口','丁字 · 北侧无路','丁字 · 东�
 export const teeTiming='20 RRRRGRGG / 8 RRRRRGRR / 18 RGGRRRRR / 12 RRRGRRRR'
 export function rotateTiming(pattern,shape,turns){
  const plan=compile(pattern),rows=plan.rows
+ if(plan.slots)return {pattern:turns%2?pattern.replace(/[A-H]/g,x=>channels[(channels.indexOf(x)+4)%8]):pattern,shape:shape>=1&&shape<=4?1+(shape-1+turns)%4:shape}
  if(plan.simple){
   const v=plan.simple.slice()
-  if(turns%2){v[1]=1-v[1];v.splice(2,8,...v.slice(6,10),...v.slice(2,6))}
+  if(turns%2){
+   v[1]=1-v[1];v.splice(2,8,...v.slice(6,10),...v.slice(2,6))
+   for(let i=17;i<v.length;i++)v[i]^=4
+  }
   return {pattern:'S1:'+JSON.stringify(v),shape:shape>=1&&shape<=4?1+(shape-1+turns)%4:shape}
  }
  const text=rows.map(({green,bits})=>green+' '+(turns%2?bits.slice(4)+bits.slice(0,4):bits)).join(' / ')
@@ -210,7 +216,7 @@ export function rotateTiming(pattern,shape,turns){
 function firstGreen(plan,g){
  let start=0
  for(const row of plan.rows){
-  if(row.bits[g]==='G')return start
+  if(row.bits[g]==='G')return start+(row.windows?.[g]?.start??0)
   start+=row.span??(row.green+5)
  }
  throw Error('所选方向没有直行绿灯，请检查配时。')
@@ -219,6 +225,7 @@ export function waveOffset(source,local,g,meters,speed){
  if(!Number.isFinite(speed)||speed<1||speed>160||!Number.isFinite(meters)||meters<0||meters>1000000)
   throw Error('速度请填 1–160 km/h，累计距离请填 0–1000000 米。')
  const ref=compile(source.pattern),plan=compile(local)
+ if(ref.slots?.length>1||plan.slots?.length>1)throw Error('分时方案没有统一周期，请先使用单时段。')
  if(ref.smart||plan.smart)throw Error('感应过街没有固定周期，请先关闭按键申请。')
  if(ref.total!==plan.total)throw Error('周期不同，请先统一周期。')
  const travel=Math.round(meters*3.6/speed)
@@ -228,6 +235,15 @@ export function waveOffset(source,local,g,meters,speed){
  return {travel,start,offset:mod(firstGreen(plan,g)-start)}
 }
 export function timingReport(plan,shape,heads){
+ if(plan.slots){
+  const result={lines:[],risks:[],notes:[]}
+  for(const slot of plan.slots){
+   const report=timingReport(slot,shape,heads),time=String(Math.floor(slot.minute/60)).padStart(2,'0')+':'+String(slot.minute%60).padStart(2,'0')
+   result.lines.push(time+' 起 · 周期 '+slot.total+' 秒',...report.lines)
+   for(const k of ['risks','notes'])result[k].push(...report[k].map(x=>time+' '+x))
+  }
+  return result
+ }
  const names=['南北直行','南北左转','南北右转','南北行人','东西直行','东西左转','东西右转','东西行人']
  const risks=[],notes=[],lines=[],used=new Set(),bound=new Set(),faces=new Set(),calls=new Set()
  const missing=[null,0,3,2,1,null][shape]
@@ -260,14 +276,23 @@ export function timingReport(plan,shape,heads){
   }
   const both=(a,b)=>row.bits[a]==='G'&&row.bits[b]==='G'
   const stage='第 '+(i+1)+' 段'
-  for(const [a,b] of [[0,4],[0,1],[4,5],[0,7],[4,3],[1,4],[5,0]]){
-   if(both(a,b))risks.push(stage+' '+names[a]+'与'+names[b]+'同时放行')
+  for(const [a,b] of conflicts){
+   if(!both(a,b))continue
+   if(row.windows){
+    const x=row.windows[a],y=row.windows[b]
+    if(x.end+x.amber+2<=y.start||y.end+y.amber+2<=x.start)continue
+   }
+   const msg=stage+' '+names[a]+'与'+names[b]
+   if(!row.windows&&(a===2&&b===3||a===6&&b===7)){
+    if(bound.has(a)&&bound.has(b))risks.push(msg+'存在交叉冲突')
+    else notes.push(msg+'请核对实际灯组')
+   }else risks.push(msg+(row.windows?'放行重叠或清空不足':'同时放行'))
   }
-  for(const [a,b] of [[2,3],[6,7],[1,3],[5,7],[1,7],[5,3]]){
-   if(both(a,b)&&bound.has(a)&&bound.has(b))notes.push(stage+' '+names[a]+'请核对'+names[b]+'过街冲突')
-  }
+  if(row.windows)lines.push(stage+' · '+row.windows.map((w,g)=>w?names[g]+' '+(t+w.start)+'–'+(t+w.end)+' 秒':'').filter(Boolean).join('、'))
+  else {
   if(!open.length)notes.push(stage+' 没有绿灯')
   lines.push((i+1)+' · '+t+'–'+(t+row.green)+' 秒  '+(open.join('、')||'无放行')+(off.length?'  熄灭 '+off.join(''):''))
+  }
   t+=row.span??(row.green+5)
  }
  if(shape!==5){
@@ -286,7 +311,7 @@ export function timingReport(plan,shape,heads){
 // [layout, vehicle axis, 8 green durations (0=off), amber, clearance, blink,
 // minimum drive, preparation, cooldown, flags: demand/early/marker/sound/ETA/periodic fallback/paired straight and left]
 export function simplePlan(v){
- if(!Array.isArray(v)||v.length!==17||!v.every(Number.isInteger))throw Error('请填写整数秒数。')
+ if(!Array.isArray(v)||![17,25].includes(v.length)||!v.every(Number.isInteger))throw Error('请填写整数秒数。')
  const [kind,axis]=v,[yellow,red,blink,min,prep,cool,flags]=v.slice(10)
  const times=v.slice(2,10),car=axis*4,walk=7-car,smart=!!(flags&1)
  const paired=flags===64
@@ -301,7 +326,10 @@ export function simplePlan(v){
   if(times[1]&&!times[0]||times[5]&&!times[4])throw Error('直左同时放行需要开启同方向的直行灯。')
   if(!times[1]&&!times[5])throw Error('请开启至少一组左转灯，或关闭直左同时放行。')
  }
- for(const g of kind===0?[car,walk]:[0,1,2,3,4,5,6,7]){
+ // The optional tail is a full permutation. Validate before constructing countdowns.
+ const custom=v.length===25?v.slice(17):null
+ if(custom&&(kind===0||new Set(custom).size!==8||custom.some(g=>g<0||g>7)))throw Error('放行阶段顺序无效，请重新设置。')
+ for(const g of custom??(kind===0?[car,walk]:[0,1,2,3,4,5,6,7])){
   if(!times[g]||paired&&g%4===1)continue
   const pair=paired&&g%4===0&&!!times[g+1]
   const amber=g%4===3?0:yellow
@@ -506,4 +534,82 @@ export function styledRows(pairs,rules){
   return out+(previous?'§r':'')
  }
  return {pages,paint,glyphs}
+}
+
+// W1 uses half-open green windows in seconds, relative to each stage.
+const conflicts=[[0,4],[0,1],[4,5],[0,7],[4,3],[1,4],[5,0],[1,5],[1,6],[5,2],[0,6],[4,2],
+ [2,3],[6,7],[2,7],[6,3],[1,3],[5,7],[1,7],[5,3]]
+export function windowPreset(shape=0,major=-1,daily=false){
+ const axis=(base,n,l)=>{
+  const [a,b,c,d]=channels.slice(base,base+4)
+  return [a+'0-'+n+' '+d+'0-'+(n-10)+' '+c+(n-8)+'-'+n,b+'0-'+l]
+ }
+ function make(time,x,y,l){
+  const ns=axis(0,x,l),ew=axis(4,y,l)
+  const rows=shape===1||shape===3?[...ew,'B0-12 C0-12','D0-14']:
+    shape===2||shape===4?[...ns,'F0-12 G0-12','H0-14']:[...ns,...ew]
+  return time+'='+rows.join('/')
+ }
+ const peak=(time,n)=>make(time,major===1?24:n,major===0?24:n,12)
+ return 'W1:'+(daily?[peak('07:00',40),peak('09:00',28),peak('17:00',36),make('19:00',22,22,6)].join(';'):peak('00:00',major<0?28:38))
+}
+function compileWindows(text){
+ if(text.length>2200)throw Error('分时方案过长。')
+ const slots=text.slice(3).split(';').map(token=>{
+  const pair=token.split('=')
+  if(pair.length!==2||!pair[1].trim())throw Error('请填写时刻和放行方案。')
+  const minute=clockMinute(pair[0]),rows=pair[1].split('/').map((part,i)=>{
+   const windows=Array(8).fill(null)
+   let green=0,span=0
+   for(const item of part.trim().split(/\s+/)){
+    const m=/^([A-H])(\d{1,3})-(\d{1,3})$/.exec(item)
+    if(!m)throw Error('第 '+(i+1)+' 段格式应为 A0-28 D0-18 C20-28。')
+    const g=channels.indexOf(m[1]),start=+m[2],end=+m[3],amber=g%4===3?0:3
+    if(windows[g]||end>159||end-start<4)throw Error(item+' 每段每组只填一次，至少 4 秒，结束不超过 159 秒。')
+    windows[g]={start,end,amber}
+    green=Math.max(green,end);span=Math.max(span,end+amber+2)
+   }
+   return {windows,green,span,bits:windows.map(w=>w?'G':'R').join('')}
+  })
+  if(rows.length>12)throw Error('每个时段最多 12 个相位。')
+  let total=0
+  const starts=Array.from({length:8},()=>[])
+  for(const row of rows){
+   row.at=total
+   row.windows.forEach((w,g)=>{if(w)starts[g].push(total+w.start)})
+   total+=row.span
+  }
+  return {minute,rows,total,starts}
+ }).sort((a,b)=>a.minute-b.minute)
+ if(slots.length>4||slots.some((s,i)=>i&&s.minute===slots[i-1].minute))throw Error('最多 4 个时段，起始时刻不能重复。')
+ return {slots,rows:slots[0].rows,total:slots[0].total}
+}
+export function windowFrame(plan,t,offset,out,state={},minute=Math.floor(Date.now()/60000+480)%1440){
+ const now=Math.floor(t/2)
+ let target=plan.slots[plan.slots.length-1]
+ for(const slot of plan.slots)if(slot.minute<=minute)target=slot
+ if(state.owner!==plan||state.offset!==offset||now<state.start){
+  state.owner=plan;state.offset=offset;state.slot=target
+  state.start=now-(now+offset)%target.total
+ }
+ if(now>=state.start+state.slot.total){
+  state.start+=state.slot.total;state.slot=target
+  state.start+=Math.floor((now-state.start)/target.total)*target.total
+ }
+ const slot=state.slot,sec=now-state.start,row=slot.rows.find(r=>sec<r.at+r.span),local=sec-row.at
+ let urgent=sec===slot.total-1
+ for(let g=0;g<8;g++){
+  const w=row.windows[g]
+  if(w&&local>=w.start&&local<w.end+w.amber){
+   const n=w.end-local
+   out[g]=n>0?lamp(n,t,3):324+w.amber+n
+   if(n<=3)urgent=true
+  }else{
+   const list=slot.starts[g],first=target.starts[g][0]
+   const next=list.find(n=>n>sec)??(first===undefined?Infinity:first+slot.total)
+   out[g]=redCode(next-sec)
+   if(next-sec===1)urgent=true
+  }
+ }
+ return urgent
 }

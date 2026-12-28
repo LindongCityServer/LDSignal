@@ -43,7 +43,20 @@ def smart(root, put, blocks, names, perms):
             for side,x in [('left',-14.1),('right',8)]:
                 bones.append(dict(name=side,cubes=[dict(origin=[x,6.5,-1.5],size=[6.1,3,3],uv={a:b for a,b in uv.items() if a not in ('east','west')})]))
         model=dict(description=dict(identifier=geo,texture_width=16,texture_height=16,visible_bounds_width=2,visible_bounds_height=2,visible_bounds_offset=[0,.5,0]),bones=bones)
-        put('RP/models/blocks/'+k+'.geo.json',{'format_version':'1.21.0','minecraft:geometry':[model]})
+        variants=[model]
+        if not flat:
+            from copy import deepcopy
+            diagonal=deepcopy(model)
+            diagonal['description']['identifier']=geo+'_diagonal'
+            diagonal['bones']=diagonal['bones'][:1]
+            body=diagonal['bones'][0]
+            body.update(pivot=[0,8,0],rotation=[0,45,0])
+            if k=='led_arm':
+                half=8*2**.5
+                body['cubes'][0]['origin'][0]=-half
+                body['cubes'][0]['size'][0]=2*half
+            variants.append(diagonal)
+        put('RP/models/blocks/'+k+'.geo.json',{'format_version':'1.21.0','minecraft:geometry':variants})
         desc=dict(identifier=ident,menu_category=dict(category='construction',group='lds:signals'),traits={'minecraft:placement_direction':dict(enabled_states=['minecraft:cardinal_direction'],y_rotation_offset=180)},states={'lds:s':[0,1,2,3]})
         def mat(s):return {'*':dict(texture='ld_strip'+str(s),render_method='opaque',face_dimming=False,ambient_occlusion=0.0)}
         box=dict(origin=origin,size=size if not flat else [size[0],1,size[2]])
@@ -56,5 +69,13 @@ def smart(root, put, blocks, names, perms):
             # Same light level for red/amber/green; only off changes lighting.
             for rule in rules[-3:]:
                 rule['components']['minecraft:light_emission']=8 if k=='led_tile' else 7
+        if not flat:
+            if k=='led_arm':
+                desc['states']['lds:join'].append(4)
+                condition="q.block_state('lds:join') == 4"
+            else:
+                desc['states']['lds:diagonal']=[False,True]
+                condition="q.block_state('lds:diagonal')"
+            rules.append(dict(condition=condition,components={'minecraft:geometry':dict(identifier=geo+'_diagonal')}))
         put('BP/blocks/'+k+'.json',{'format_version':'1.26.60','minecraft:block':dict(description=desc,components=comp,permutations=rules)})
     return atlas
