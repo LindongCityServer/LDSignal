@@ -1,13 +1,13 @@
 {
   "format_version": 2,
   "header": {
-    "name": "LDSignal RTX 1.8.70",
-    "description": "LDSignal RTX 1.8.70",
+    "name": "北辰交通 · LD Signal RTX 1.8.84",
+    "description": "北辰交通 · RTX 自发光材质 · 1.8.84 · 置于基础资源包上方",
     "uuid": "62651fea-4911-57a6-a903-fd9e20060f44",
     "version": [
       1,
       8,
-      70
+      84
     ],
     "min_engine_version": [
       1,
@@ -22,12 +22,22 @@
       "version": [
         1,
         8,
-        70
+        84
       ]
     }
   ],
   "capabilities": [
     "raytraced",
     "pbr"
+  ],
+  "dependencies": [
+    {
+      "uuid": "ca36ea42-b162-44f5-8db0-e964c466a100",
+      "version": [
+        1,
+        8,
+        84
+      ]
+    }
   ]
 }

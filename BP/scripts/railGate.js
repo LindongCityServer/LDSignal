@@ -121,7 +121,7 @@ export function createRailGate({world,system,BlockPermutation,CustomForm,Observa
   for(const {p} of leaves(g)){
    const base=read(d,{...p,y:p.y-1})
    need(!base.isAir&&!base.isLiquid&&base.typeId!==blockId&&
-     (!closed||!['bct:gate','lds:crossing_post','lds:motion'].includes(base.typeId)),
+     (!closed||!['bct:gate','bct:steel_gate','lds:crossing_post','lds:motion'].includes(base.typeId)),
      '转轴下需有实地 '+key({...p,y:p.y-1})+'（'+base.typeId+'）')
   }
   for(const [k,p] of cells){

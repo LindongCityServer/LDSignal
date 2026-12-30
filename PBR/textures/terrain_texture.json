@@ -88,6 +88,9 @@
     },
     "lds_xc63": {
       "textures": "textures/blocks/lds_xc63"
+    },
+    "bct_steel_gate": {
+      "textures": "textures/blocks/bct_steel_gate"
     }
   }
 }

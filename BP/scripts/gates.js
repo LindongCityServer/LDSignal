@@ -2,8 +2,9 @@ import {writeName} from './rejoin.js'
 // One record owns the complete span, including the clear opening.
 // Part 0 is the upper collision cell. Parts 1/2 are heads, 3..5 scissor
 // packs and 6..12 the seven possible combinations of three sliding tracks.
-const block='bct:gate',tools=['bct:place_retractable','bct:place_sliding']
-const titles=['电动伸缩门','单屏平移门']
+const block='bct:gate',tools=['bct:place_retractable','bct:place_sliding','bct:place_steel']
+const gateBlock=id=>id===block||id==='bct:steel_gate'
+const titles=['电动伸缩门','单屏平移门','不锈钢伸缩门']
 const lever='minecraft:lever'
 const xyz=p=>[p.x,p.y,p.z].join('/')
 const point=(g,i,h=0)=>({x:g.p.x+(g.axis?0:i),y:g.p.y+h,z:g.p.z+(g.axis?i:0)})
@@ -21,9 +22,10 @@ export function layout(g,progress){
   const back=!!index!==!!g.reverse
   const at=i=>back?g.n-1-i:i
   const length=n-1,k=Math.round(progress*(n-width(n)))
-  row[at(length-k)]=1+g.type
+  const packed=g.steel&&k>0&&k===n-width(n)
+  row[at(length-k)]=(g.steel&&(back!==!!g.axis)?2:1+g.type)+(packed?5:0)
   if(!g.type){
-   for(let i=0;i<length-k;i++)row[at(i)]=3+Math.max(0,Math.min(2,k-i*2))
+   for(let i=0;i<length-k;i++)row[at(i)]=packed?5:3+Math.max(0,Math.min(2,k-i*2))
   }else{
    const sizes=[0,1,2].map(i=>Math.floor((length+2-i)/3))
    const start=[0,Math.min(sizes[0],length-k-sizes[1]),length-k-sizes[2]]
@@ -41,7 +43,11 @@ const useClock=g=>g.clock??(
  g.text[1]==='欢迎通行'&&g.text[0].replace(/\\n|\r\n/g,'\n')==='临东\n欢迎您'
 )
 const defaultSeconds=n=>Math.max(3,Math.min(12,Math.ceil(n/2)))
+function steelDefaults(g){
+ if(g.steel&&useClock(g)){g.clock=false;g.text=['出入平安','出入平安']}
+}
 function restoreDefaults(g){
+ steelDefaults(g)
  if(g.clock!==undefined||!useClock(g))return
  // Upgrade in memory. The next normal save persists the choice without an idle write.
  g.clock=true
@@ -98,13 +104,13 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
    register(world.getDimension(id.slice(5,id.lastIndexOf('@'))),g,id,true)
   }catch(err){console.warn('BCT load '+err)}
  }
- function shape(axis,part){
-  const k=part<0?-1:part*2+axis
-  if(!perms.has(k))perms.set(k,k<0?BlockPermutation.resolve('minecraft:air'):BlockPermutation.resolve(block,{'bct:part':part,'bct:axis':axis}))
+ function shape(axis,part,steel){
+  const k=part<0?-1:part*2+axis+(steel?32:0)
+  if(!perms.has(k))perms.set(k,k<0?BlockPermutation.resolve('minecraft:air'):BlockPermutation.resolve(steel?'bct:steel_gate':block,{'bct:part':part,'bct:axis':axis}))
   return perms.get(k)
  }
- function matches(b,axis,part){
-  return b.typeId===block&&b.permutation.getState('bct:part')===part&&b.permutation.getState('bct:axis')===axis
+ function matches(b,axis,part,steel){
+  return b.typeId===(steel?'bct:steel_gate':block)&&b.permutation.getState('bct:part')===part&&b.permutation.getState('bct:axis')===axis
  }
  function commit(e,row,players,audit=false,placing=false){
   const {d,g}=e,writes=[]
@@ -130,13 +136,16 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
     if(!audit&&a===b)continue
     const pos=point(g,i,h),cell=read(d,pos)
     if(!cell)throw Error('区块未加载 '+xyz(pos))
-    if(a>=0&&matches(cell,g.axis,a)){
+    if(a>=0&&matches(cell,g.axis,a,g.steel)){
      if(a===b)continue
+    }else if(audit&&!placing&&g.steel&&!h&&a>=5&&
+     (a===5?(matches(cell,g.axis,3,true)||matches(cell,g.axis,4,true)):matches(cell,g.axis,a-5,true))){
+     // First audit of an already open pre-1.8.82 leaf rewrites its old mesh.
     }else if(!cell.isAir){
      if(!placing&&b<0&&a<0)continue
      throw Error('路径受阻 '+xyz(pos))
     }else if(b<0)continue
-    writes.push([cell,cell.permutation,shape(g.axis,b)])
+    writes.push([cell,cell.permutation,shape(g.axis,b,g.steel)])
    }
   }
   let done=0
@@ -159,7 +168,7 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
    for(let h=0;h<2;h++){
     const b=read(d,point(g,i,h))
     if(!b){pending=true;continue}
-    if(matches(b,g.axis,h?0:e.row[i]))b.setPermutation(shape(0,-1))
+    if(matches(b,g.axis,h?0:e.row[i],g.steel))b.setPermutation(shape(0,-1))
    }
   }
   if(pending){if(e.spatial)work.delete(e);e.next=system.currentTick+40;return}
@@ -169,11 +178,23 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
  function remove(e){
   schedule(e);e.g.removing=true;save(e);release(e)
  }
- function target(e,on){
-  if(e.g.target===Number(on))return
-  schedule(e);e.g.target=Number(on);e.next=0
-  if(!on&&e.g.output)setOutput(e.d,e.g.output,false)
+ function target(e,value){
+  const {g}=e,n=Number(value)
+  if(!Number.isFinite(n)||n<0||n>1)throw Error('开度超出范围。')
+  if(g.target===n)return
+  if(n!==g.progress)g.opening=n>g.progress
+  schedule(e);g.target=n;e.next=0;e.stop=undefined
+  if(n!==1&&g.output){setOutput(e.d,g.output,false);e.power=false}
   save(e)
+ }
+ function manual(e,n){
+  if(e.g.source||managed(e))throw Error('请使用已绑定的控制源。')
+  target(e,n)
+ }
+ function tap(e){
+  const g=e.g
+  if(g.progress!==g.target)return manual(e,g.progress)
+  manual(e,g.progress===0?1:g.progress===1?0:g.opening?0:1)
  }
  function signal(e){
   const {d,g}=e
@@ -183,8 +204,10 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
    target(e,!!c&&signAspect(c,g.channel)===3)
   }else{
    const b=read(d,g.source.pos)
-   if(!b&&e.spatial)e.sourceMissing=true
-   target(e,b?.typeId===lever?!!b.permutation.getState('open_bit'):b?.typeId==='minecraft:redstone_wire'&&b.getRedstonePower()>0)
+   if(!b){if(e.spatial)e.sourceMissing=true;return}
+   const level=b.typeId===lever?(b.permutation.getState('open_bit')?15:0):
+    b.typeId==='minecraft:redstone_wire'?(b.permutation.getState('redstone_signal')??b.getRedstonePower()??0):0
+   target(e,g.analog?level/15:level>0)
   }
  }
  function draw(e,players){
@@ -193,7 +216,7 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
   const clock=useClock(g)
   const lines=clock?['','']:messages(g.text[Number(g.progress===1&&!e.stop)])
   let n=0
-  if(lines.length)for(let i=0;i<g.n;i++)if(row[i]===1||row[i]===2){
+  if(lines.length)for(let i=0;i<g.n;i++)if(row[i]===1||row[i]===2||g.steel&&row[i]>=6){
    const pos=point(g,i)
    for(const side of [-1,1]){
     const x=g.axis?side:0,z=g.axis?0:side
@@ -205,7 +228,10 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
     if(!list.length)continue
     const v=e.views[n]??={}
     n++
-    caption(v,d,pos,x,z,list,lines,g.type,clock)
+    if(g.steel){
+     const offset=(row[i]===1||row[i]===6?1:-1)*(row[i]>=6 ? .15:3.85)/16
+     caption(v,d,{...pos,x:pos.x+(g.axis?0:offset),z:pos.z-(g.axis?offset:0)},x,z,list,lines,g.type,clock,true)
+    }else caption(v,d,pos,x,z,list,lines,g.type,clock)
    }
   }
   while(e.views.length>n)clearCaption(e.views.pop())
@@ -220,7 +246,7 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
     if(g.source&&!e.sourceMissing&&!managed(e))signal(e)
     if(now<e.next)continue
     const moving=g.progress!==g.target
-    if(moving&&managed(e)&&!permit(e)){e.stop='等待管制确认';e.next=now+20;continue}
+    if(moving&&managed(e)&&!permit(e)){e.stop='等待区块或管制确认';e.next=now+2;continue}
     const audit=e.check===undefined
     const delta=.1/g.seconds
     const next=Math.abs(g.progress-g.target)<=delta+1e-9?g.target:g.progress+Math.sign(g.target-g.progress)*delta
@@ -276,7 +302,8 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
   if(a.y!==pos.y||!axis&&a.z!==pos.z)throw Error('两端需同高，沿东西或南北方向对齐。')
   const n=1+Math.abs(pos.x-a.x)+Math.abs(pos.z-a.z)
   if(n<4||n>128)throw Error('门宽需为 4–128 格（含两端）。')
-  const g={p:{x:Math.min(a.x,pos.x),y:a.y+1,z:Math.min(a.z,pos.z)},axis,n,type,reverse:a.x>pos.x||a.z>pos.z,progress:0,target:0,seconds:defaultSeconds(n),channel:0,clock:true,text:['临东\\n欢迎您','欢迎通行']}
+  const g={p:{x:Math.min(a.x,pos.x),y:a.y+1,z:Math.min(a.z,pos.z)},axis,n,type:type===2?0:type,steel:type===2,reverse:a.x>pos.x||a.z>pos.z,progress:0,target:0,seconds:defaultSeconds(n),channel:0,clock:true,text:['临东\\n欢迎您','欢迎通行']}
+  steelDefaults(g)
   const f=new CustomForm(p,'北辰交通 · '+titles[type])
   f.label('门宽 '+n+' 格 · 高 2 格 · 单门收向第一点')
   const modes=['单门 · 收起占 '+width(n)+' 格 · 净宽 '+clearance(g)+' 格']
@@ -322,7 +349,7 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
   p.sendMessage(output?'已连接全开输出。':g.source.box?'已跟随控制箱 · '+labels[g.channel]:'已连接红石输入。')
  }
  function panel(p,e,pos){
-  const {d,g}=e,f=new CustomForm(p,'北辰交通 · '+titles[g.type])
+  const {d,g}=e,f=new CustomForm(p,'北辰交通 · '+titles[g.steel?2:g.type])
   const button=(label,fn)=>f.button(label,()=>{
    f.close()
    if(!valid(p,d,pos)||gates.get(e.id)!==e||g.removing||managed(e))return
@@ -330,12 +357,30 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
   })
   f.label((g.double?'双门对开':'单门')+' · '+g.n+' 格 · 净宽 '+clearance(g)+' 格 · 开度 '+Math.round(g.progress*100)+'%')
   if(e.stop)f.label('等待重试 · '+e.stop)
-  if(!g.source)button(g.target?'关门':'开门',()=>target(e,!g.target))
-  else f.label(g.source.box?'控制箱 · '+labels[g.channel]:'红石输入 · '+xyz(g.source.pos))
-  const display=dropdown(f,'门屏显示',['北京时间与欢迎光临轮播','自定义字幕'],useClock(g)?0:1)
-  f.label('北京时间含秒，日期含星期。修改下方文字并保存会切换到自定义字幕。')
+  if(!g.source){
+   f.label(g.progress!==g.target?'运行中 · 目标 '+Math.round(g.target*100)+'%':g.progress>0&&g.progress<1?'已悬停':'已到位')
+   button('全开',()=>manual(e,1))
+   button('全关',()=>manual(e,0))
+   button('停止',()=>manual(e,g.progress))
+   button('半开',()=>manual(e,.5))
+   const percent=new ObservableString(String(Math.round(g.target*100)),{clientWritable:true})
+   f.textField('目标开度（0–100%）',percent)
+   button('执行指定开度',()=>{
+    const v=percent.getData().trim()
+    if(!/^\d{1,3}$/.test(v)||Number(v)>100)throw Error('请输入 0–100 的整数。')
+    manual(e,Number(v)/100)
+   })
+  }else{
+   f.label(g.source.box?'控制箱 · '+labels[g.channel]:'红石输入 · '+xyz(g.source.pos))
+   if(!g.source.box)button(g.analog?'红石模拟量 · 切换为开关':'红石开关 · 切换为模拟量',()=>{
+    g.analog=!g.analog;save(e);e.sourceMissing=false;schedule(e);e.next=0
+    p.sendMessage(g.analog?'红石强度 0–15 对应开度 0–100%。':'通电全开，断电全关。')
+   })
+  }
+  const display=g.steel?()=>1:dropdown(f,'门屏显示',['北京时间与欢迎光临轮播','自定义字幕'],useClock(g)?0:1)
+  if(!g.steel)f.label('北京时间含秒，日期含星期。修改下方文字并保存会切换到自定义字幕。')
   const fields=[...g.text,String(g.seconds)].map(v=>new ObservableString(v,{clientWritable:true}))
-  f.label('每行最多四字，输入 \\n 换行，最多两行。留空熄屏。')
+  g.steel?f.label('单行红色粗体滚动，自动附加北京时间。最多八字，留空熄屏。'):f.label('每行最多四字，输入 \\n 换行，最多两行。留空熄屏。')
   ;['待机与移动','完全开启','全程秒数（2–180）'].forEach((v,i)=>f.textField(v,fields[i]))
   const channel=dropdown(f,'控制箱放行方向',labels,g.channel)
   function settings(){
@@ -353,7 +398,7 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
    if(!valid(p,d,pos)||gates.get(e.id)!==e||g.removing){f.close();return}
    try{fn()}catch(err){error(p,err)}
   })
-  if(!useClock(g))configure('一键恢复北京时间与欢迎光临',()=>{
+  if(!g.steel&&!useClock(g))configure('一键恢复北京时间与欢迎光临',()=>{
    if(dirty())throw Error('请先保存修改，再恢复北京时间。')
    const previous=g.clock
    g.clock=true
@@ -382,7 +427,7 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
    jobs.set(p.id,{e,output,previous:output?g.output:g.source,until:system.currentTick+2400})
    p.sendMessage('120 秒内空手点选'+(output?'专用输出拉杆。':'控制箱、拉杆或红石粉。')+'选错可重试，潜行空手点门取消并返回设置。')
   })
-  if(g.source)button('解除控制源',()=>{delete g.source;save(e)})
+  if(g.source)button('解除控制源',()=>{delete g.source;delete g.analog;target(e,g.progress);save(e)})
   if(g.output)button('断开输出',()=>{setOutput(d,g.output,false);delete g.output;save(e)})
   button('拆除整门…',()=>{
    const confirm=new CustomForm(p,'北辰交通 · '+('确认拆除整座门？'))
@@ -399,7 +444,7 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
   const p=ev.player,b=ev.block,d=b.dimension,pos=b.location,id=b.typeId
   const uid=p.id,sneak=p.isSneaking,expired=system.currentTick>job.until
   const allowed=p.hasTag('ldsignal.edit')
-  const device=id===block||id===lever||id==='minecraft:redstone_wire'||id.startsWith('lds:')
+  const device=gateBlock(id)||id===lever||id==='minecraft:redstone_wire'||id.startsWith('lds:')
   // After one notice normal terrain use is free. The next device tap still only exits.
   if(expired&&allowed&&job.warned&&!device&&!sneak)return false
   ev.cancel=true
@@ -422,7 +467,7 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
     return quit('门已失效或维度变化，选源已取消。')
    if(sneak){
     quit('已取消选源，原连接不变。')
-    if(id===block&&valid(p,d,pos)&&owner(d,pos)===e&&read(d,pos)?.typeId===block){
+    if(gateBlock(id)&&valid(p,d,pos)&&owner(d,pos)===e&&gateBlock(read(d,pos)?.typeId)){
      try{await panel(p,e,pos)}catch(err){error(p,err)}
     }
     return
@@ -448,7 +493,7 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
    return true
   }
   if(!held&&job?.e)return handleSelection(ev,job)
-  if(type<0&&(held||b.typeId!==block))return false
+  if(type<0&&(held||!gateBlock(b.typeId)))return false
   ev.cancel=true
   if(ev.isFirstEvent===false)return true
   const top=ev.blockFace==='Up'||ev.face==='Up'
@@ -460,13 +505,13 @@ export function gateSystem({world,system,BlockPermutation,CustomForm,ObservableS
      if(!top)throw Error('请点击地面上表面。')
      return await install(p,d,pos,type)
     }
-    if(jobs.get(p.id)!==job||d.getBlock(pos)?.typeId!==block)return
+    if(jobs.get(p.id)!==job||!gateBlock(d.getBlock(pos)?.typeId))return
     const e=owner(d,pos)
     if(!e||e.g.removing)return
     if(managed(e))throw Error("已绑定交通管制遥控器。")
     if(sneak)return await panel(p,e,pos)
     if(e.g.source)throw Error('本门由控制源联动，潜行点按设置。')
-    target(e,!e.g.target)
+    tap(e)
    }catch(err){error(p,err)}
   })
   return true

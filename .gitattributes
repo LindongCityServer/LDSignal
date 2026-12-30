@@ -11,3 +11,4 @@
 /BP/scripts/scannerPages.js -text
 /RP/texts/en_US.lang -text
 /RP/texts/zh_CN.lang -text
+/RTX/manifest.json -text

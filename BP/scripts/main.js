@@ -487,10 +487,33 @@ function resumeCaption(e){
   playing.add(e)
  }
 }
+function moveBanner(e,p,now){
+ const m=p.glide
+ const left=p.next-now
+ const hold=p.hold&&p.atEdge
+ // Three positions per character. Keep pauses and final frames centered.
+ let phase=0
+ if(!p.done&&left>0&&left<=p.period){
+  if(left<=p.period/3&&(p.loop||p.index<p.count-1))phase=-1
+  else if(left>p.period*2/3&&!hold)phase=1
+ }
+ if(m.phase===phase)return
+ const text=e.text[0],row=rowsByShape.get(text)
+ const delta=phase*m.step
+ const loc={...row.loc,x:m.x+delta*m.nz,z:m.z-delta*m.nx}
+ text.setLocation(loc)
+ for(const copy of row.copies)copy.setLocation(loc)
+ row.loc=loc
+ m.phase=phase
+}
+
 function advanceCaptions(now){
  for(const e of playing){
   const p=e.playback
-  if(now<p.next)continue
+  if(now<p.next){
+   if(p.glide)try{moveBanner(e,p,now)}catch{vmSleep(e)}
+   continue
+  }
   const end=p.count-1
   let rows,steps=0
   // Skip intermediate writes, retaining endpoint pauses and one-shot playback.
@@ -502,10 +525,14 @@ function advanceCaptions(now){
    p.next+=p.period+(p.parts?p.atEdge?p.hold:0:!p.index||p.index===(p.pauseAt??(p.mode===6?end-1:end))?p.hold:0)
    if(restore){p.done=true;playing.delete(e);break}
   }while(now>=p.next&&++steps<32)
-  if(!rows)continue
+  if(!rows){
+   if(p.glide&&p.done)try{moveBanner(e,p,now)}catch{vmSleep(e)}
+   continue
+  }
   if(now>=p.next)p.next=now+p.period
   try{
    for(let i=0;i<rows.length;i++)if(rows[i]!==p.rows[i])writeRow(e.text[i],p.color+((p.paint?p.paint(rows[i],p.color):rows[i])||' '))
+   if(p.glide)moveBanner(e,p,now)
    if(e.vm&&p.mode===6)vmLight(e,rows.some(Boolean))
    p.rows=rows
   }catch{if(e.vm)vmSleep(e);else{clearText(e);e.last=-1}}
@@ -519,6 +546,7 @@ function clearText(e){
  clearCaption(e)
 }
 function clearCaption(e){
+ if(e?.steelSecond!==undefined)stopSteel(e)
  if(e?.gateClock)detachGateClock(e)
  if(!e?.text)return
  for(const text of e.text){
@@ -990,8 +1018,8 @@ function audience(d,e,face,depth,range,prev,small,current,required=false){
  if(e.vm)e.inRange=false
  for(let k=0;k<list.length;k++){
   const v=list[k]
-  // Deferred renders emissive lamp geometry. Keep panel text, skip duplicate LED glyphs.
-  if(v.d!==d.id||(v.deferred&&!required&&range!==Infinity))continue
+  // RTX uses native lamps and digits. Infinite-range rows carry panel content.
+  if(v.d!==d.id||(range!==Infinity&&(v.rtx||v.deferred&&!required)))continue
   const r2=dist(e,v.p)
   if(r2>range||range===Infinity&&r2>128*128)continue
   if(e.vm)e.inRange=true
@@ -1197,11 +1225,11 @@ function clearBoxSeconds(c){
  if(c.secondsViews)for(const e of c.secondsViews)clearSeconds(e)
 }
 function showSeconds(c,e,code,long,solar=false){
- if(!e.show||e.retry||!viewers.length||!normals[e.face]||c.mode||(!code&&!long))return clearSeconds(e)
+ if(e.kind===5||code===320||(code>=325&&e.kind!==6)||!e.show||e.retry||!viewers.length||!normals[e.face]||c.mode||(!code&&!long))return clearSeconds(e)
  const amber=code>=325,green=code>=160&&code<=318||code>=322&&code<=324
  const n=amber?code-324:green?code-(code>321?321:159):code<=159?code:long
  if(!n||n>9&&e.single||n>99&&!c.extended||
-    e.kind===6&&e.timerFilter>1&&e.timerFilter!==(green?3:2))return clearSeconds(e)
+    e.kind===6&&(amber?e.timerFilter>0&&e.timerFilter!==4:e.timerFilter>1&&e.timerFilter!==(green?3:2)))return clearSeconds(e)
  try{
   const face=e.diagonal?slopedNormals[e.face]:e.face
   const [x,z]=face.normal??normals[face]
@@ -1211,10 +1239,10 @@ function showSeconds(c,e,code,long,solar=false){
   const side=solar?.35:0
   const [u,v]=normals[e.face]
   let row=e.secondsView
-  const h=solar?e.height:e.kind===5?-.91:e.kind===11?-1.13:e.kind===16?(e.sections>0?10:18)/16-.5:amber&&e.kind!==6?-.01:0
+  const h=solar?e.height:e.kind===11?-1.13:e.kind===16?(e.sections>0?10:18)/16-.5:amber&&e.kind!==6?-.01:0
   const atlas=n<=99
   const size=(solar?.34:e.kind===6?1.12:e.kind===16?.32:.50)*(atlas?ledScale:n>=1000?.65:.85)
-  const offset=side+(amber&&!solar&&e.kind!==5&&e.kind!==11?.65:0)
+  const offset=side+(amber&&!solar&&e.kind!==11?.65:0)
   if(row&&(row.face!==face||row.h!==h||row.offset!==offset||row.size!==size))clearSeconds(e)
   row=e.secondsView
   const anchor=row??{x:e.x-u*pivot+z*offset,y:e.y,z:e.z-v*pivot-x*offset}
@@ -1934,7 +1962,8 @@ function vmRender(e,cfg){
   fit+=extra
  }
  const cap=(lines.length===1?3.05:1.49)*e.h
- const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/longest):Math.min(cap,3.45*Math.max(.1,e.w-reserved-2*Math.abs(dx))/fit)
+ const glide=banner&&plan?.count>1&&plan.parts.length===1&&longest>=4
+ const scale=banner?Math.min(3.55*e.h,3.91*(e.w-reserved)/(longest+(glide ? .68:0))):Math.min(cap,3.45*Math.max(.1,e.w-reserved-2*Math.abs(dx))/fit)
  const anchor=banner?scale:Math.min(cap,3.45*(e.w-reserved)/longest)
  const [x,z]=normals[e.face],depth=.334
  e.text=[]
@@ -1945,6 +1974,10 @@ function vmRender(e,cfg){
   const size=scale
   const y=e.y+.5+.096*size+(lines.length-1-2*i)*.218*e.h
   addSignRow(e.d,e,e.face,x,z,depth,y,size,tint+((rich?rich.paint(line,tint):line)||' '),false,reserved/2+dx+.012*(anchor-size))
+ }
+ if(glide&&e.playback){
+  const {loc}=rowsByShape.get(e.text[0])
+  e.playback.glide={x:loc.x,z:loc.z,nx:x,nz:z,phase:0,step:(mode===2?-1:1)*scale/(3*3.91)}
  }
  if(combined||style===3)addLimit(e,String(cfg.limit),combined?(reserved-e.w)/2:0)
  else if(style)laneIcon(e,[0,0,1,0,2,3,0,7,0,8][style],0,Math.min(e.w,e.h))
@@ -2765,7 +2798,7 @@ function makeRoad(slot){
   }
   if(!s.wired||s.mode==='解封中'){
    // Reassertion while opening keeps the entrance red throughout.
-   roadSet(!hasLights()?'关门中':s.mode==='通行'?'黄灯':s.mode==='解封中'?'清场':s.mode,true)
+   roadSet(!hasLights()?'关门中':s.mode==='通行'?'黄灯':['解封中','调节中','悬停'].includes(s.mode)?'清场':s.mode,true,0)
    return
   }
   if(s.mode==='清场'&&system.currentTick>=roadReady){
@@ -2799,23 +2832,69 @@ function makeRoad(slot){
   roadSave({...roadControl,input});watchInput()
   return '已绑定红石输入 · '+roadControl.name
  }
+ // Reacquiring a ticket can take several ticks. Start the group together.
+ let readyForMotion=false,checkedAt=-1,releaseJob
+ function spansLoaded(){
+  if(readyForMotion)return true
+  if(checkedAt===system.currentTick)return false
+  checkedAt=system.currentTick
+  try{
+   for(const gate of roadGates()){
+    if(!gate||gate.g.removing)return false
+    const {p,n,axis}=gate.g
+    for(let i=0;i<n;i+=16){
+     if(!gate.d.getBlock({x:p.x+(axis?0:i),y:p.y,z:p.z+(axis?i:0)}))return false
+    }
+    if(!gate.d.getBlock({x:p.x+(axis?0:n-1),y:p.y,z:p.z+(axis?n-1:0)}))return false
+   }
+  }catch{return false}
+  readyForMotion=true
+  return true
+ }
  function roadPermit(e){
+  if(!spansLoaded())return false
   if(roadControl.input&&(roadControl.wired?wireLevel()!==!e.g.target:wireLevel()!==false))return false
+  if(roadControl.mode==='调节中')return e.g.target===roadControl.goal&&redConfirmed()
   return e.g.target===1?roadControl.mode==='解封中':roadControl.mode==='关门中'&&redConfirmed()
  }
- function roadSet(mode,wired=roadControl.wired){
+ function positionRoad(percent){
+  checkRemote()
+  validateGroup()
+  if(!roadControl.doors.length)throw Error('本组没有门。')
+  if(percent===null)return roadSet('悬停')
+  if(!Number.isInteger(percent)||percent<0||percent>100)throw Error('请输入 0–100 的整数。')
+  if(percent===100)return roadSet('解封中')
+  const goal=percent/100
+  if(hasLights()){
+   if(roadControl.mode==='通行')return roadSet('黄灯',false,goal)
+   if(roadControl.mode==='黄灯'||system.currentTick<roadReady||!redConfirmed())throw Error('请等待清场并确认入口红灯。')
+  }
+  roadSet(goal?'调节中':'关门中',false,goal)
+ }
+ function roadSet(mode,wired=roadControl.wired,goal=roadControl.goal){
+  readyForMotion=false;checkedAt=-1
+  if(mode==='关门中')goal=0
+  if(mode==='解封中')goal=1
+  if(mode==='通行'||mode==='已封闭'||mode==='悬停')goal=undefined
   if(!roadControl.doors.length&&mode==='解封中')mode='通行'
   if(!roadControl.doors.length&&mode==='清场')mode='关门中'
-  roadSave({...roadControl,mode,wired:mode==='通行'?undefined:wired})
+  roadSave({...roadControl,mode,goal,wired:mode==='通行'?undefined:wired})
   roadReady=system.currentTick+(mode==='黄灯'?60:mode==='清场'?100:0)
   if(roadTimer!==undefined)system.clearRun(roadTimer)
   roadTimer=undefined
-  if(['黄灯','关门中','解封中'].includes(mode))roadTimer=system.runInterval(roadTick,10)
-  roadAreas(mode!=='通行'&&mode!=='已封闭')
+  if(['黄灯','关门中','解封中','调节中'].includes(mode))roadTimer=system.runInterval(roadTick,10)
+  // A short stop followed by a reverse must not unload the distant gate in between.
+  if(releaseJob!==undefined)system.clearRun(releaseJob)
+  releaseJob=undefined
+  if(mode==='悬停')releaseJob=system.runTimeout(()=>{
+   releaseJob=undefined
+   if(roadControl.mode==='悬停')roadAreas(false)
+  },100)
+  else roadAreas(mode!=='通行'&&mode!=='已封闭')
   roadRefresh()
   if(mode!=='通行')roadOffline(mode==='黄灯')
-  if(mode==='关门中'||mode==='解封中'){
-   for(const e of roadGates())if(e&&!e.g.removing&&!e.g.source)gateService().remote(e,mode==='解封中')
+  if(['关门中','解封中','调节中','悬停'].includes(mode)){
+   for(const e of roadGates())if(e&&!e.g.removing&&!e.g.source)gateService().remote(e,mode==='悬停'?e.g.progress:goal)
   }
  }
  function roadTick(){
@@ -2826,13 +2905,14 @@ function makeRoad(slot){
    return
   }
   const open=mode==='解封中'
-  if(!open&&mode!=='关门中')return
+  if(!open&&mode!=='关门中'&&mode!=='调节中')return
+  const goal=roadControl.goal
   const doors=roadGates()
-  for(const e of doors)if(e&&!e.g.removing&&e.stop?.startsWith('区块未加载')&&system.currentTick>=e.next)gateService().remote(e,open)
+  for(const e of doors)if(e&&!e.g.removing&&e.stop?.startsWith('区块未加载')&&system.currentTick>=e.next)gateService().remote(e,goal)
   if(roadControl.input&&(roadControl.wired?wireLevel()!==!open:wireLevel()!==false))return
   if(!doors.length&&!open&&!redConfirmed()){roadOffline(false);return}
-  if(doors.every(e=>e&&!e.g.removing&&!e.stop&&e.check&&e.g.target===+open&&e.g.progress===+open))
-   roadSet(open?'通行':'已封闭')
+  if(doors.every(e=>e&&!e.g.removing&&!e.stop&&e.check&&e.g.target===goal&&e.g.progress===goal))
+   roadSet(open?'通行':goal?'悬停':'已封闭')
  }
  function roadBind(b){
   checkRemote()
@@ -2841,7 +2921,7 @@ function makeRoad(slot){
   if(b.typeId==='minecraft:lever'||b.typeId==='minecraft:redstone_wire')return bindInput(b)
   if(roadControl.input)throw Error('修改设备前请先移除红石输入。')
   let field,id,value
-  if(b.typeId==='bct:gate'){
+  if((b.typeId==='bct:gate'||b.typeId==='bct:steel_gate')){
    const e=gateService().owner(d,pos)
    if(!e||e.g.removing||e.g.source||e.g.progress!==1||e.g.target!==1)throw Error('请先断开控制源并将门完全打开。')
    field='doors';id=value=e.id
@@ -2884,6 +2964,18 @@ function makeRoad(slot){
    },true)
    if(state.wired||level!==false)return f.show()
   }else f.label('潜行点断电的拉杆或红石粉，绑定封路输入。')
+  if(state.doors.length&&!['黄灯','清场'].includes(state.mode)){
+   if(['调节中','关门中','解封中'].includes(state.mode))action('停止 · 保持当前开度',()=>positionRoad(null))
+   const percent=new ObservableString('50',{clientWritable:true})
+   f.textField('目标开度（0–100%）',percent)
+   action('半开 · 50%',()=>positionRoad(50))
+   action('执行指定开度',()=>{
+    const v=percent.getData().trim()
+    if(!/^\d{1,3}$/.test(v))throw Error('请输入 0–100 的整数。')
+    positionRoad(Number(v))
+   })
+   if(state.mode!=='通行'&&state.mode!=='已封闭')action('确认清场 · 全关',()=>positionRoad(0))
+  }
   if(state.mode==='通行'){
    action(!hasLights()?'关闭已绑定的门':state.doors.length?'准备封路 · 入口转红':'仅管制入口灯',beginClosure)
    const field=new ObservableString(state.name,{clientWritable:true})
@@ -2901,15 +2993,14 @@ function makeRoad(slot){
     confirm.show().catch(()=>{})
    })
   }else{
-   if(state.doors.length&&(state.mode==='清场'||state.mode==='关门中')){
+   if(state.doors.length&&state.mode==='清场'){
     roadOffline(false)
     if(!redConfirmed())f.label('入口红灯尚未确认，请检查灯具及区块。')
-    action('确认道路已清空 · 关门或重试',()=>{
+    action('确认道路已清空 · '+(state.goal>0&&state.goal<1?'开度 '+Math.round(state.goal*100)+'%':'全关'),()=>{
      if(system.currentTick<roadReady||!redConfirmed())throw Error('请等待清场并确认所有入口红灯。')
-     roadSet('关门中')
+     positionRoad(state.goal>0&&state.goal<1?Math.round(state.goal*100):0)
     })
    }
-   if(state.doors.length&&(state.mode==='关门中'||state.mode==='解封中'))action(hasLights()?'暂停 · 保持红灯':'暂停门体',()=>roadSet('清场'))
    action(!state.doors.length?'解除入口灯管制':hasLights()?'解封 · 全部门开启后恢复':'打开已绑定的门',()=>roadSet('解封中'))
   }
   return f.show()
@@ -2921,16 +3012,17 @@ function makeRoad(slot){
    roadIndexState(slot,emptyRoad(),roadControl)
    watchInput()
    if(roadControl.mode==='通行'&&world.getDynamicProperty(areaKey))roadAreas(false)
-   if(roadControl.mode!=='通行')roadSet(roadControl.mode==='解封中'?'解封中':roadControl.mode==='已封闭'?'已封闭':'清场')
+   if(roadControl.mode!=='通行')roadSet(['解封中','已封闭','悬停'].includes(roadControl.mode)?roadControl.mode:'清场')
  }
  function stop(){
+   if(releaseJob!==undefined)system.clearRun(releaseJob)
    if(wireTask!==undefined)system.clearRun(wireTask)
    wireTask=undefined
    roadAreas(false)
    if(roadTimer!==undefined)system.clearRun(roadTimer)
    roadTimer=undefined
  }
- return {slot,get state(){return roadControl},restore,stop,controlled,checkRemote,beginClosure,roadPermit,roadAspect,roadPanel,roadBind,roadSet,roadSave,redConfirmed,roadGates,areaKey}
+ return {slot,get state(){return roadControl},restore,stop,controlled,checkRemote,beginClosure,positionRoad,roadPermit,roadAspect,roadPanel,roadBind,roadSet,roadSave,redConfirmed,roadGates,areaKey}
 }
 
 let gateManager
@@ -3003,7 +3095,96 @@ function pulseGateClocks(){
   try{refreshGateClock(v,page)}catch{clearCaption(v)}
  }
 }
-function gateCaption(v,d,pos,x,z,list,lines,type,clock=false){
+const steelViews=new Set()
+const steelInk={red:1,green:.49,blue:.40,alpha:1}
+const steelSize=.265
+let steelTimer
+function steelLine(ms,label){
+ const d=new Date(ms+28800000),two=n=>String(n).padStart(2,'0')
+ return label+' '+d.getUTCFullYear()+'年'+two(d.getUTCMonth()+1)+'月'+two(d.getUTCDate())+'日 星期'+'日一二三四五六'[d.getUTCDay()]+' '+two(d.getUTCHours())+':'+two(d.getUTCMinutes())+':'+two(d.getUTCSeconds())+' '
+}
+function stopSteel(v){
+ steelViews.delete(v)
+ if(!steelViews.size&&steelTimer!==undefined){system.clearRun(steelTimer);steelTimer=undefined}
+}
+function scrollSteel(v,ms){
+ const second=Math.floor(ms/1000)
+ if(v.steelSecond!==second){
+  v.chars=Array.from(steelLine(ms,v.label))
+  v.steelSecond=second
+ }
+ updateRing(v,ms)
+ const phase=ms/400,base=Math.floor(phase),fraction=phase-base
+ for(let i=0;i<4;i++){
+  const shape=v.text[i],row=rowsByShape.get(shape)
+  const glyph=v.chars[(base+i)%v.chars.length],line=glyph===' '?' ':'§l'+glyph
+  if(row.line!==line)writeRow(shape,line)
+  const offset=(i-1.5-fraction+.5)*1.04/16
+  const loc={...row.loc,x:v.x+.5+v.dx*5.12/16+v.dz*offset,z:v.z+.5+v.dz*5.12/16-v.dx*offset,y:v.y+22.39/16+.115*steelSize}
+  row.loc=loc
+  shape.setLocation(loc)
+  for(const copy of row.copies)copy.setLocation(loc)
+ }
+}
+function steelCaption(v,d,pos,x,z,list,label){
+ const yaw=x?-90*x:z>0?180:0
+ const signature='steel|'+yaw+'|'+label
+ Object.assign(v,{x:pos.x,y:pos.y,z:pos.z,dx:x,dz:z})
+ if(!v.text||v.signature!==signature){
+  clearCaption(v)
+  Object.assign(v,{signature,label,steelSecond:undefined,text:[],list:[]})
+  for(let i=0;i<4;i++)addSignRow(d,v,{yaw},x,z,-5.12/16,pos.y+22.39/16,steelSize,' ')
+  for(const text of v.text)text.color=steelInk
+  v.ledX=v.ledStep=undefined
+  for(let i=0;i<12;i++)addSignRow(d,v,{yaw},x,z,-5.12/16,pos.y+22.39/16,.148,' ')
+  steelViews.add(v)
+  if(steelTimer===undefined)steelTimer=system.runInterval(()=>{
+   const ms=Date.now()
+   for(const view of steelViews)try{scrollSteel(view,ms)}catch{clearCaption(view)}
+  },1)
+ }
+ scrollSteel(v,Date.now())
+ if(v.list.length!==list.length||list.some((p,i)=>p!==v.list[i])){
+  for(const text of v.text)showRow(text,list)
+  for(let i=0;i<4;i++)for(const copy of rowsByShape.get(v.text[i]).copies)copy.color=steelInk
+  v.list=list
+ }
+}
+const steelColors='ceab9d6'
+const steelLeds=Array.from({length:12},(_,i)=>{
+ const angle=i*Math.PI/6
+ return [Math.sin(angle)*2.90/16,Math.cos(angle)*2.86/16]
+})
+function ringFrame(i,step){
+ const phase=step%72
+ if(phase>=48)return Math.random()<.42?' ':'§'+steelColors[Math.floor(Math.random()*steelColors.length)]+'●'
+ const travel=phase<24?phase:48-phase
+ const tail=(phase<24?travel-i:i-travel)+36
+ return tail%6<4?'§'+steelColors[(i+Math.floor(step/12))%steelColors.length]+'●':' '
+}
+function updateRing(v,ms){
+ const step=Math.floor(ms/180)
+ const move=v.ledX!==v.x||v.ledY!==v.y||v.ledZ!==v.z
+ if(!move&&v.ledStep===step)return
+ for(let i=0;i<12;i++){
+  const shape=v.text[i+4],row=rowsByShape.get(shape)
+  if(move){
+   const [dx,dy]=steelLeds[i]
+   const loc={...row.loc,x:v.x+.5+v.dx*5.12/16+v.dz*dx,z:v.z+.5+v.dz*5.12/16-v.dx*dx,y:v.y+22.39/16+dy+.115*.148}
+   row.loc=loc
+   shape.setLocation(loc)
+   for(const copy of row.copies)copy.setLocation(loc)
+  }
+  if(v.ledStep!==step){
+   const line=ringFrame(i,step)
+   if(row.line!==line)writeRow(shape,line)
+  }
+ }
+ v.ledStep=step;v.ledX=v.x;v.ledY=v.y;v.ledZ=v.z
+}
+
+function gateCaption(v,d,pos,x,z,list,lines,type,clock=false,steel=false){
+ if(steel)return steelCaption(v,d,pos,x,z,list,lines.join(""))
  const page=clock?gateClockLines(Date.now()):null
  const yaw=x?-90*x:z>0?180:0
  const signature=clock?'clock|'+yaw+'|'+type:[yaw,type,...lines].join('|')
@@ -3141,7 +3322,7 @@ world.afterEvents.playerBreakBlock.subscribe(({block:b,brokenBlockPermutation:ol
     }
    }
   }
-  if(old.type.id==='bct:gate'){gateManager?.broken(b);return}
+  if((old.type.id==='bct:gate'||old.type.id==='bct:steel_gate')){gateManager?.broken(b);return}
   if(old.type.id===postType){posts.get(postKey(b.dimension,b.location))?.remove(false);return}
   if(old.type.id===kinds[16])columnPair(b.dimension,b.location,null)
   if(old.type.id==='lds:ped_base'){
@@ -4720,10 +4901,10 @@ world.beforeEvents.playerInteractWithBlock.subscribe(e=>{
   system.run(()=>{if(p.isValid)p.sendMessage('北辰交通 · 道口栏门 · '+reason)})
   return
  }
- if(selection&&(!held||b.typeId===postType||b.typeId==='lds:rail_signal'||b.typeId==='bct:gate')&&
+ if(selection&&(!held||b.typeId===postType||b.typeId==='lds:rail_signal'||(b.typeId==='bct:gate'||b.typeId==='bct:steel_gate'))&&
     (selection.until<system.currentTick||!p.hasTag('ldsignal.edit'))){
   const device=b.typeId===postType||b.typeId==='lds:rail_signal'||b.typeId==='lds:rail_base'||
-    b.typeId==='bct:gate'||b.typeId==='lds:rail_gate'||b.typeId===leverId||b.typeId==='minecraft:redstone_wire'||kinds.includes(b.typeId)||cabinetTypes.includes(b.typeId)
+    (b.typeId==='bct:gate'||b.typeId==='bct:steel_gate')||b.typeId==='lds:rail_gate'||b.typeId===leverId||b.typeId==='minecraft:redstone_wire'||kinds.includes(b.typeId)||cabinetTypes.includes(b.typeId)
   if(!device&&selection.warned)return
   e.cancel=true
   if(e.isFirstEvent!==false){
@@ -4736,7 +4917,7 @@ world.beforeEvents.playerInteractWithBlock.subscribe(e=>{
   return
  }
  // DOOR-01. Resolve an existing selection before dispatching any manual gate action.
- if(!held&&selection&&b.typeId==='bct:gate'){
+ if(!held&&selection&&(b.typeId==='bct:gate'||b.typeId==='bct:steel_gate')){
   e.cancel=true
   if(e.isFirstEvent!==false){
    if(p.isSneaking)endSourceSelection(p,selection)

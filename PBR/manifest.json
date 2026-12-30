@@ -1,13 +1,13 @@
 {
   "format_version": 2,
   "header": {
-    "name": "LDSignal PBR 1.8.70",
-    "description": "LDSignal PBR 1.8.70",
+    "name": "LDSignal PBR 1.8.84",
+    "description": "LDSignal PBR 1.8.84",
     "uuid": "ea7ca3b8-cf46-5762-b642-fd8f87973f82",
     "version": [
       1,
       8,
-      70
+      84
     ],
     "min_engine_version": [
       1,
@@ -22,7 +22,7 @@
       "version": [
         1,
         8,
-        70
+        84
       ]
     }
   ],

@@ -48,3 +48,6 @@ item.lds:place_rail_gate.name=北辰交通 · Railway swing gate (single / doubl
 tile.lds:rail_gate.name=北辰交通 · Railway swing gate (single / double)
 
 item.bct:remote.name=北辰交通 · 交通管制遥控器
+
+tile.bct:steel_gate.name=Beichen Traffic · Stainless Steel Retractable Gate
+item.bct:place_steel.name=Beichen Traffic · Stainless Steel Retractable Gate

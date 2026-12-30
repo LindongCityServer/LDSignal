@@ -48,3 +48,6 @@ item.lds:place_rail_gate.name=北辰交通 · 红白铁路道口栏门（单扇 
 tile.lds:rail_gate.name=北辰交通 · 红白铁路道口栏门（单扇 / 对开）
 
 item.bct:remote.name=北辰交通 · 交通管制遥控器
+
+tile.bct:steel_gate.name=北辰交通 · 不锈钢伸缩门
+item.bct:place_steel.name=北辰交通 · 不锈钢伸缩门
