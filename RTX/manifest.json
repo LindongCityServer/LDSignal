@@ -1,0 +1,33 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "LDSignal RTX 1.8.70",
+    "description": "LDSignal RTX 1.8.70",
+    "uuid": "62651fea-4911-57a6-a903-fd9e20060f44",
+    "version": [
+      1,
+      8,
+      70
+    ],
+    "min_engine_version": [
+      1,
+      26,
+      60
+    ]
+  },
+  "modules": [
+    {
+      "type": "resources",
+      "uuid": "9d7387da-40f9-5e3c-a627-c21357ac5d3d",
+      "version": [
+        1,
+        8,
+        70
+      ]
+    }
+  ],
+  "capabilities": [
+    "raytraced",
+    "pbr"
+  ]
+}

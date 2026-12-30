@@ -1,3 +1,17 @@
+# LDSignal 1.8.70
+
+更新道路控制、道口设备联动与遥控器。发布源码与 1.8.70 road 安装包一致。
+
+使用基岩版 1.26.60 和 Beta APIs。升级前备份世界、旧包与自定义内容。安装附件中的 mcaddon，或同时更新行为包和资源包。资源包内含 PBR 材质，保留原有 PBR 设置。校验值见 SHA256SUMS.txt。
+
+当前发布源码位于 BP 和 RP。旧版构建工具与预览仅供历史参考。
+
+[下载 1.8.70](https://github.com/LindongCityServer/LDSignal/releases/tag/v1.8.70)
+
+---
+
+## 历史版本说明
+
 <div align="center">
 
 # LD Signal · 临东交通信号灯
@@ -259,4 +273,6 @@ npm test
 [反馈问题](https://github.com/LindongCityServer/LDSignal/issues) 时请附游戏与包版本、路口俯视图、配时、分组和复现步骤，遮住服务器地址及私人聊天。
 
 **临东城市系列**　[LD Core](https://github.com/LindongCityServer/LD-Core) · [LDSign](https://github.com/LindongCityServer/LDSign)　｜　[MIT](LICENSE) © 2026 Lindong City Server　｜　[返回顶部](#ld-signal--临东交通信号灯)
+
+
 

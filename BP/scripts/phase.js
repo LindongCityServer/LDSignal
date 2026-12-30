@@ -32,10 +32,10 @@ export function compile(text){
 }
 // Frames: 0 black, 1..159 red, 160..318 green, 319 red blank,
 // 320 amber, 321 green blank, 322..324 green blink gap with digits.
-export function frame(plan,t,mode,offset,out){
+export function frame(plan,t,mode,offset,out,longRed){
  if(mode!==0){out.fill(mode===1?(t%2?0:320):mode===2?319:0);return}
- if(plan.slots)return windowFrame(plan,t,offset,out)
- if(plan.simple)return simpleFrame(plan,t,offset,out)
+ if(plan.slots)return windowFrame(plan,t,offset,out,{},undefined,longRed)
+ if(plan.simple)return simpleFrame(plan,t,offset,out,longRed)
  let second=(Math.floor(t/2)+offset)%plan.total
  for(const row of plan.rows){
    if(second>=row.green+5){second-=row.green+5;continue}
@@ -45,7 +45,7 @@ export function frame(plan,t,mode,offset,out){
      if(mark==='G'&&left>0)out[g]=left<=3&&t%2?321+left:159+left
      else if(mark==='G'&&left>-3)out[g]=327+left
      else if(mark==='-')out[g]=left<=-3?319:0
-     else out[g]=red>0&&red<=159?red:319
+     else out[g]=redCode(red,longRed,g)
    }
    return
  }
@@ -350,22 +350,29 @@ export function simplePlan(v){
 function lamp(left,t,blink){
  return left<=blink&&t%2?321+left:left+159
 }
-function redCode(n){return n>0&&n<=159?n:319}
-export function simpleFrame(plan,t,offset,out){
+// Preserve the legacy aspect code. The caller clears its optional scratch buffer per frame.
+function redCode(n,longRed,g){
+ if(n>159&&Number.isFinite(n)&&longRed)longRed[g]=n
+ return n>0&&n<=159?n:319
+}
+export function simpleFrame(plan,t,offset,out,longRed){
  let sec=(Math.floor(t/2)+offset)%plan.total
  for(const row of plan.rows){
   if(sec>=row.span){sec-=row.span;continue}
   const left=row.green-sec
-  for(let g=0;g<8;g++)out[g]=redCode(row.until[g]-sec)
-  out[row.g]=left>0?lamp(left,t,plan.blink):left>-row.amber?324+row.amber+left:redCode(plan.total-sec)
-  if(row.pair)out[row.g+1]=out[row.g]
+  for(let g=0;g<8;g++)out[g]=redCode(row.until[g]-sec,longRed,g)
+  out[row.g]=left>0?lamp(left,t,plan.blink):left>-row.amber?324+row.amber+left:redCode(plan.total-sec,longRed,row.g)
+  if(row.pair){
+   out[row.g+1]=out[row.g]
+   if(longRed)longRed[row.g+1]=longRed[row.g]
+  }
   return left<=plan.blink||left<=1||sec===row.green+row.amber-1||sec===row.span-1
  }
 }
 export function driveDelay(plan,elapsed){
  return Math.max(plan.prep,((plan.flags&2)?plan.min:plan.rows[0].green)-elapsed)
 }
-export function demandFrame(plan,a,t,out){
+export function demandFrame(plan,a,t,out,longRed){
  // Stage 0 drive, 1 amber, 2 clearance, 3 walk, 4 clearance.
  const now=Math.floor(t/2)
  while(now>=a.end){
@@ -382,15 +389,21 @@ export function demandFrame(plan,a,t,out){
  out.fill(319)
  if(a.step===0){
   out[plan.car]=left===Infinity?321:lamp(left,t,plan.blink)
-  if(left!==Infinity)out[plan.walk]=redCode(left+plan.yellow+plan.red)
+  if(left!==Infinity)out[plan.walk]=redCode(left+plan.yellow+plan.red,longRed,plan.walk)
  }else if(a.step===1){
   out[plan.car]=324+left
-  out[plan.walk]=redCode(left+plan.red)
- }else if(a.step===2)out[plan.walk]=redCode(left)
- else if(a.step===3){
+  out[plan.walk]=redCode(left+plan.red,longRed,plan.walk)
+ }else if(a.step===2){
+  out[plan.walk]=redCode(left)
+  out[plan.car]=redCode(left+plan.rows[1].green+plan.red,longRed,plan.car)
+ }else if(a.step===3){
   out[plan.walk]=lamp(left,t,plan.blink)
-  out[plan.car]=redCode(left+plan.red)
- }else out[plan.car]=redCode(left)
+  out[plan.car]=redCode(left+plan.red,longRed,plan.car)
+ }else{
+  out[plan.car]=redCode(left)
+  const end=a.queued??(plan.fallback?a.end+plan.rows[0].green:Infinity)
+  out[plan.walk]=redCode(end-now+plan.yellow+plan.red,longRed,plan.walk)
+ }
  return left<=Math.max(1,plan.blink)
 }
 
@@ -477,9 +490,9 @@ export function signalLabel(c,g){
  if(!c?.frames)return '信号不可用'
  const n=c.frames[g],aspect=visual(n,9,true)
  if(!aspect)return '信号不可用'
- const sec=n<=159?n:n>=160&&n<=318?n-159:n>=322&&n<=324?n-321:0
+ const sec=n<=159?n:n>=160&&n<=318?n-159:n>=322&&n<=324?n-321:n>=325?n-324:n===319?c.longRed?.[g]:0
  const waiting=c.call&&(c.call.mask&(1<<g))&&!(c.call.walk&(1<<g))
- return waiting?'行人等待':['','前方红灯','前方黄灯','前方绿灯'][aspect]+(sec&&!c.plan?.smart&&!c.mode?' '+sec+'秒':'')
+ return waiting?'行人等待':['','前方红灯','前方黄灯','前方绿灯'][aspect]+(sec&&!c.mode?' '+sec+'秒':'')
 }
 
 // Keep the playback engine in visible characters. Only the draw boundary emits § codes.
@@ -584,7 +597,7 @@ function compileWindows(text){
  if(slots.length>4||slots.some((s,i)=>i&&s.minute===slots[i-1].minute))throw Error('最多 4 个时段，起始时刻不能重复。')
  return {slots,rows:slots[0].rows,total:slots[0].total}
 }
-export function windowFrame(plan,t,offset,out,state={},minute=Math.floor(Date.now()/60000+480)%1440){
+export function windowFrame(plan,t,offset,out,state={},minute=Math.floor(Date.now()/60000+480)%1440,longRed){
  const now=Math.floor(t/2)
  let target=plan.slots[plan.slots.length-1]
  for(const slot of plan.slots)if(slot.minute<=minute)target=slot
@@ -607,7 +620,7 @@ export function windowFrame(plan,t,offset,out,state={},minute=Math.floor(Date.no
   }else{
    const list=slot.starts[g],first=target.starts[g][0]
    const next=list.find(n=>n>sec)??(first===undefined?Infinity:first+slot.total)
-   out[g]=redCode(next-sec)
+   out[g]=redCode(next-sec,longRed,g)
    if(next-sec===1)urgent=true
   }
  }

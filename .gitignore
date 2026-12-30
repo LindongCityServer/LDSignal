@@ -3,3 +3,5 @@ __pycache__/
 *.mcaddon
 *.mcpack
 SHA256SUMS.txt
+
+/release-build/

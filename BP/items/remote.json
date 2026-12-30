@@ -1,0 +1,1 @@
+{"format_version":"1.26.60","minecraft:item":{"description":{"identifier":"bct:remote","menu_category":{"category":"construction","group":"lds:signals"}},"components":{"minecraft:icon":"bct_remote","minecraft:display_name":{"value":"item.bct:remote.name"},"minecraft:max_stack_size":1}}}

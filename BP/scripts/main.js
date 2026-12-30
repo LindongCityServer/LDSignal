@@ -1,5 +1,10 @@
+import {writeName,restoreNames} from './rejoin.js'
+import {createRailGate} from './railGate.js'
+import {gateSystem} from './gates.js'
+import {scannerPages} from './scannerPages.js'
 import {DebugText,debugDrawer} from '@minecraft/debug-utilities'
-import {world,system} from '@minecraft/server'
+import {motionLayout} from './motion.js'
+import {world,system,BlockPermutation} from '@minecraft/server'
 import {CustomForm,ObservableString,ObservableBoolean,ObservableNumber} from '@minecraft/server-ui'
 import {windowPreset,windowFrame,styledRows,roadLevels,boardTypes,laneMarks,incidents,cleanLabel,roadData,timeRanges,timeOn,routeAdvice,signalLabel,marqueePlan,driveDelay,demandFrame,solarPhase,frame,visual,states,compile,standard,legacy,DEFAULT,channels,kinds,titles,captionPlan,captionFrame,boardPlan,timerValue,columnValue,junctions,teeTiming,rotateTiming,timingReport,waveOffset} from './phase.js'
 
@@ -81,9 +86,27 @@ function clockMs(){
 const half=()=>Math.floor(clockMs()/500)
 function inClearance(c,t){
  if(c.mode||c.dirty||!c.guardEnd||t<c.guardEnd||wall>=c.guardAt)return false
+ // SECOND-01 independent red digits
+ // Only the new green is interlocked. Other fixed red timers still have
+ // absolute deadlines. Do not change frames, guard, links or grant time.
+ if(!(t%2)&&(!holds.has(c)||t!==lastHalf)&&!c.guardAmber&&!c.solar&&!c.plan.simple&&
+    !c.plan.smart&&!c.plan.slots&&!c.eightWay?.on&&!c.call){
+  const next=heldFrame??=new Uint16Array(8)
+  const long=heldLong??=new Uint16Array(8)
+  long.fill(0)
+  frame(c.plan,t,0,c.offset,next,long)
+  for(const e of c.list){
+   if(e.retry||!e.show||e.len||e.kind===9||e.kind>=10&&e.kind!==11&&e.kind!==16)continue
+   const g=e.group,prev=c.frames[g],n=next[g]
+   if((prev>0&&prev<=159||prev===319&&c.longRed?.[g])&&
+      (n>0&&n<=159||n===319&&long[g]))
+    timedHead(c,e,t,n,long[g])
+  }
+ }
  holds.add(c)
  return true
 }
+let heldFrame,heldLong
 function watchBoundary(c,t,arr=c.frames){
  if(!live.has(c))return
  if(c.mode===1||!c.mode&&c.flash)boundary.add(c)
@@ -115,6 +138,7 @@ function activate(c){
 function ensureTimer(){
  if(timer===undefined)timer=system.runInterval(()=>{
     const t=half()
+    const signalEdge=t!==lastHalf&&live.size>0
     for(const c of holds){
      if(inClearance(c,t))continue
      holds.delete(c)
@@ -140,13 +164,15 @@ function ensureTimer(){
     if(++cursor%5===0&&(ledHosts.size||screens.size))refreshFaces(world.getAllPlayers())
     if(zoneBoards.size)advanceZones()
     if(playing.size)advanceCaptions(boardTick())
-    if(vmJobs.size)vmDrain()
+    if(vmJobs.size)vmDrain(signalEdge?16:48)
     drainDigits()
     if(secondSigns.size||minuteSigns.size)tickClocks()
     if(wakeBoards.size||guideQueue.size||clockBoards.size)boardTasks()
   },1)
 }
 function sleep(c){
+ clearBoxSeconds(c)
+ c.longRed=c.longEight=c.solarDigits=undefined
  if(c.demand)clearWalk(c)
   scannedView=-1
  boundary.delete(c)
@@ -265,29 +291,90 @@ function unpack(p,str,r=48){
 function readPage(id){
  return JSON.parse(world.getDynamicProperty(id)||'[[],{}]')
 }
-function persist(c,remove=false){
-  scannedView=-1
- const id=section(c.d,c.p),k=slot(c.p)
- const [templates,rows]=readPage(id)
- if(remove)delete rows[k]
- else{
+// Prepare only affected ls1 sections. Never retain a preview across a form callback.
+const sectionLimit=32000
+function storageBytes(raw){
+ if(!raw)return 0
+ if(!/[^\x00-\x7f]/.test(raw))return raw.length
+ let bytes=0
+ for(const ch of raw){
+  const n=ch.codePointAt(0)
+  bytes+=n<128?1:n<2048?2:n<65536?3:4
+ }
+ return bytes
+}
+function prepareSections(controllers,remove=false){
+ const pages=new Map()
+ for(const c of controllers){
+  const id=section(c.d,c.p),k=slot(c.p)
+  let page=pages.get(id)
+  if(!page){
+   const old=world.getDynamicProperty(id)
+   const [templates,rows]=JSON.parse(old??'[[],{}]')
+   if(!Array.isArray(templates)||!rows||typeof rows!=='object'||Array.isArray(rows))throw Error('区段格式异常，未覆盖旧档。')
+   page={id,old,templates,rows}
+   pages.set(id,page)
+  }
+  const {templates,rows}=page
+  if(remove)delete rows[k]
+  else{
    const code=layout(c.p,c.list,radius(c))
    let i=templates.indexOf(code)
    if(i<0)i=templates.push(code)-1
    rows[k]=[c.mode,c.pattern,c.offset,i,c.extended,Number(!!c.large)]
    if(c.solar)rows[k].push(1)
+  }
  }
- const compact=[],indices=new Map()
- for(const row of Object.values(rows)){
-   const t=row[3]
+ const writes=[]
+ for(const {id,old,templates,rows} of pages.values()){
+  const compact=[],indices=new Map()
+  for(const row of Object.values(rows)){
+   const t=row?.[3]
+   if(!Array.isArray(row)||!Number.isInteger(t)||typeof templates[t]!=='string')throw Error('区段布局索引损坏，未覆盖旧档。')
    if(!indices.has(t))indices.set(t,compact.push(templates[t])-1)
    row[3]=indices.get(t)
+  }
+  const raw=compact.length?JSON.stringify([compact,rows]):undefined
+  const bytes=storageBytes(raw)
+  if(bytes>sectionLimit&&bytes>=storageBytes(old))throw Error('该区段配置已满，预计 '+bytes+' / '+sectionLimit+' 字节，超出 '+(bytes-sectionLimit)+' 字节。请精简配时或将部分控制箱移到其他 16×16×16 区段。')
+  writes.push({id,old,raw,bytes})
  }
- const raw=JSON.stringify([compact,rows])
- if(raw.length>32000)throw Error('该区段配置已满，请换区段安装控制箱')
- world.setDynamicProperty(id,compact.length?raw:undefined)
- c.paged=true
- if(!remove)cells.get(c.cell)?.add(id)
+ return writes
+}
+function writeChanges(writes){
+ const done=[]
+ try{
+  for(const w of writes){
+   if(w.raw===w.old)continue
+   try{writeName(world,w.id,w.raw)}
+   catch(err){
+    // A host may have accepted the value before reporting a write error.
+    if(world.getDynamicProperty(w.id)===w.raw)done.push(w)
+    throw err
+   }
+   done.push(w)
+  }
+ }catch(err){
+  let failed=false
+  for(const w of done.reverse()){
+   try{writeName(world,w.id,w.old)}catch{failed=true}
+  }
+  if(failed)throw Error('存储回滚失败，请暂停修改并检查区段和配时历史。')
+  throw err
+ }
+}
+function persistAll(controllers,remove=false,metadata){
+ const writes=prepareSections(controllers,remove)
+ if(metadata)writes.unshift({...metadata,old:world.getDynamicProperty(metadata.id)})
+ writeChanges(writes)
+ scannedView=-1
+ for(const c of controllers){
+  c.paged=!remove
+  if(!remove)cells.get(c.cell)?.add(section(c.d,c.p))
+ }
+}
+function persist(c,remove=false){
+ persistAll([c],remove)
 }
 // Plans are immutable. Bound the cache even if every junction is unique.
 const plans=new Map()
@@ -322,6 +409,7 @@ function readDevices(p,code,r){
 // Invalidate only volatile observations. Never reuse a block or permutation
 // after a replacement, a mode change or re-entry with a retained list.
 function forgetAspect(e){
+ if(e.secondsView)clearSeconds(e)
  clearLED(e)
  e.last=-1;e.retry=false
  if(e.len){e.cached=undefined;e.gap=undefined}
@@ -373,8 +461,16 @@ function nearby(d,p,r){
     }
   }
 } 
-function save(c){
- persist(c)
+function saveItems(c,items,change){
+ const selected=new Set(items)
+ persist({...c,list:c.list.map(e=>selected.has(e)?{...e,...change}:e)})
+ for(const e of items)Object.assign(e,change)
+ c.dirty=true
+ render(c,half())
+}
+function save(c,changes){
+ persist({...c,...changes})
+ Object.assign(c,changes,{paged:true})
  activate(c)
  c.dirty=true
  render(c,half())
@@ -416,12 +512,14 @@ function advanceCaptions(now){
  }
 }
 function clearText(e){
+ if(e?.secondsView)clearSeconds(e)
  if(e?.clocks){stopClock(e);e.clocks=undefined}
  if(e?.animations){zoneBoards.delete(e);e.animations=undefined}
  if(e)clearLED(e)
  clearCaption(e)
 }
 function clearCaption(e){
+ if(e?.gateClock)detachGateClock(e)
  if(!e?.text)return
  for(const text of e.text){
   clearCopies(text)
@@ -436,33 +534,6 @@ function clearCaption(e){
  screens.delete(e)
  e.panelView=undefined
  e.text=undefined
-}
-function checkScreens(){
- for(const [e,d] of screens){
-  if(e.vm){
-   const pos=vmTile(e,e.probe??0)
-   e.probe=((e.probe??0)+1)%(e.w*e.h)
-   try{
-    const b=d.getBlock(pos)
-    if(!b)vmSleep(e)
-    else if(!vmMatch(b,e.face))vmRemove(e,pos)
-    else if(!vmJobs.has(e)&&e.target!==undefined){
-     const value=tileGlow(e,pos,e.target)
-     if(b.permutation.getState('lds:glow')!==value)b.setPermutation(b.permutation.withState('lds:glow',value))
-    }
-   }catch{vmSleep(e)}
-   continue
-  }
-  let b
-  try{b=d.getBlock(e)}catch{}
-  if(b?.typeId===kinds[e.kind])continue
-  clearText(e)
-  e.last=-1
-  const c=ownerAt(d,e)
-  if(!c)continue
-  if(b)detach(c,e)
-  else{e.retry=true;c.retry=true}
- }
 }
 // Explicit line breaks take priority. Old one-line messages need no migration.
 function captionRows(msg){
@@ -482,7 +553,7 @@ function columnRows(plan,i){
 const textYaw=[0,90,180,-90]
 function orientText(text,face){
  text.useRotation=true
- text.rotation={x:0,y:textYaw[face],z:0}
+ text.rotation={x:0,y:face.yaw??textYaw[face],z:0}
  text.depthTest=true
  // Keep glyphs two-sided on all axes. audience() filters rear viewers.
  if("textBackfaceVisible" in text)text.textBackfaceVisible=true
@@ -668,6 +739,11 @@ function paint(d,e,n){
  // The after-break event already sees air. Removing a label must never depend on the block.
  if(e.kind===9&&!n){clearText(e);e.last=0;e.retry=false;return}
  if(e.last===n&&!(e.kind===9&&n&&!e.text&&!e.blankCaption))return
+ // Slanted vehicle heads store only the aspect. Still update the logical
+ // countdown, but do not read the block until its visible aspect changes.
+ if(e.diagonal&&e.kind!==5&&e.kind!==11&&e.last>=0&&!e.retry&&eightWayAspect(e.last)===eightWayAspect(n)){
+  e.last=n;return
+ }
  try{
   const b=d.getBlock(e)
   if(!b||b.typeId!==kinds[e.kind]){clearText(e);e.last=-1;e.retry=true;return}
@@ -751,10 +827,10 @@ function cancelDigit(e){
  extras.delete(e)
  cost.age=Math.max(cost.age,system.currentTick-job.at)
  cost.cancel++
- if(e.led)e.led.retryDigit=true
+ if(e.led)repairLED=e.led.retryDigit=true
 }
 function queueDigit(e,h,n){
- if(extras.size>=128&&!extras.has(e)){cost.drop++;h.retryDigit=true;return}
+ if(extras.size>=128&&!extras.has(e)){cost.drop++;repairLED=h.retryDigit=true;return}
  if(h.retryDigit)cost.retry++
  h.retryDigit=false
  extras.set(e,{h,n,c:h.box,mode:h.box.mode,gen:h.box.rev,face:e.face,at:extras.get(e)?.at??system.currentTick})
@@ -794,7 +870,7 @@ function drainDigits(){
   try{
    if(!live.has(c)||c.rev!==gen||c.mode!==mode||e.led!==h||h.value!==n||face!==e.face||
       c.d!==h.d||!c.list.includes(e)){
-     cost.cancel++;if(e.led===h)h.retryDigit=true;continue
+     cost.cancel++;if(e.led===h)repairLED=h.retryDigit=true;continue
    }
    // Reuse the normal face, distance and RTX rules, with live positions.
    const now=[]
@@ -813,12 +889,12 @@ function drainDigits(){
    const previous=h.digits
    audience(h.d,e,face,ledDepth(e,false),2304,h.audience,h,now)
    if(previous!==h.digits)audienceDirty=true
-   if(!h.digits.length){cost.cancel++;h.retryDigit=true;continue}
+   if(!h.digits.length){cost.cancel++;repairLED=h.retryDigit=true;continue}
    drawLED(h,e,n,true)
    if(h.number&&(e.led!==h||h.value!==n||c.rev!==gen||c.mode!==mode)){
-    cost.stale++;dropLED(h,1);h.retryDigit=true
+    cost.stale++;dropLED(h,1);repairLED=h.retryDigit=true
    }
-  }catch(err){h.retryDigit=true;cost.error=String(err)}
+  }catch(err){repairLED=h.retryDigit=true;cost.error=String(err)}
  }
 }
 function clearLED(e){
@@ -906,8 +982,8 @@ function blockedPanel(d,e,v,x,z,depth){
   return (b.x!==e.x||b.y!==e.y||b.z!==e.z)&&(b.typeId.startsWith('lds:')||b.isSolid===true)
  }catch{return false}
 }
-function audience(d,e,face,depth,range,prev,small,current){
- const [x,z]=normals[face]
+function audience(d,e,face,depth,range,prev,small,current,required=false){
+ const [x,z]=face.normal??normals[face]
  const old=small?.digits
  let i=0,next,j=0,digits
  const list=current??(range<=2304?viewerCandidates(d,e):viewers)
@@ -915,7 +991,7 @@ function audience(d,e,face,depth,range,prev,small,current){
  for(let k=0;k<list.length;k++){
   const v=list[k]
   // Deferred renders emissive lamp geometry. Keep panel text, skip duplicate LED glyphs.
-  if(v.d!==d.id||(v.deferred&&range!==Infinity))continue
+  if(v.d!==d.id||(v.deferred&&!required&&range!==Infinity))continue
   const r2=dist(e,v.p)
   if(r2>range||range===Infinity&&r2>128*128)continue
   if(e.vm)e.inRange=true
@@ -956,7 +1032,10 @@ function audience(d,e,face,depth,range,prev,small,current){
 }
 function refreshFaces(players,verify=false){
  let regroup=players.length!==viewers.length
- let turned=false,changed=audienceDirty||regroup
+ // Restrict movement-only refreshes to the union of old and new viewer
+ // bounds. Replacements, exits and queued glyph repairs require a full pass.
+ let full=audienceDirty||regroup,movedDim,minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity
+ let turned=false,changed=full
  audienceDirty=false
  for(let i=0;i<players.length;i++){
   const player=players[i],p=player.location,d=player.dimension.id,v=viewers[i]
@@ -972,13 +1051,19 @@ function refreshFaces(players,verify=false){
    }
   }
   if(v&&v.player===player&&v.d===d&&v.p.x===p.x&&v.p.z===p.z&&v.p.y===p.y&&v.eye.y===eye.y&&v.rtx===rtx&&v.deferred===deferred)continue
+  if(!v||v.player!==player||v.d!==d||(movedDim!==undefined&&movedDim!==d))full=true
+  if(!full){
+   movedDim=d
+   minX=Math.min(minX,v.p.x,p.x);maxX=Math.max(maxX,v.p.x,p.x)
+   minZ=Math.min(minZ,v.p.z,p.z);maxZ=Math.max(maxZ,v.p.z,p.z)
+  }
   if(!v||v.d!==d||(v.p.x>>4)!==(p.x>>4)||(v.p.z>>4)!==(p.z>>4))regroup=true
   if(v){if(v.player!==player)v.only=undefined;v.player=player;v.p=p;v.d=d;v.eye=eye;v.rtx=rtx;v.deferred=deferred}
   else viewers[i]={player,p,d,eye,rtx,deferred,look}
   changed=true
  }
  if(!changed){
-  if(verify&&screens.size&&viewers.some(v=>v.rtx))refreshPanels(false)
+  if(verify&&occlusionDirty){occlusionDirty=false;refreshPanels(false)}
   else if(turned)refreshPanels(true)
   return
  }
@@ -988,16 +1073,19 @@ function refreshFaces(players,verify=false){
  viewers.length=players.length
  for(const e of ledHosts){
   const host=e.led
+  if(!full&&(host.d.id!==movedDim||e.x<minX-49||e.x>maxX+49||e.z<minZ-49||e.z>maxZ+49))continue
   try{
    if(host.faces){
     for(let i=0;i<4;i++)if(syncFace(host.d,e,host,i,true))solarFace(host,e,i)
    }else if(syncFace(host.d,e,host,host.face,false))drawLED(host,e,host.value)
   }catch(err){ledError(e,err)}
  }
- refreshPanels(false)
+ if(full||turned||verify)refreshPanels(false)
+ else refreshPanels(false,movedDim,minX-129,maxX+129,minZ-129,maxZ+129)
 }
-function refreshPanels(turnOnly){
+function refreshPanels(turnOnly,dim,x0,x1,z0,z1){
  for(const [e,d] of screens){
+  if(dim!==undefined&&(d.id!==dim||e.x<x0||e.x>x1||e.z<z0||e.z>z1))continue
   if(turnOnly&&!e.vm)continue
   try{
    setAudience(d,e,e.panelView)
@@ -1005,14 +1093,18 @@ function refreshPanels(turnOnly){
   }catch{if(e.vm)vmSleep(e);else{clearText(e);e.last=-1}}
  }
 }
+let ledRevision=-1,repairLED=false,occlusionDirty=false
 function updateViewers(players,verify=false){
  refreshFaces(players,verify)
+ if(verify&&ledRevision===viewRevision&&!repairLED)return
+ ledRevision=viewRevision;repairLED=false
  for(const e of ledHosts){
   const host=e.led
   let keep=false
-  try{keep=nearLED(host.d,e,host.faces?32:48)&&host.d.getBlock(e)?.typeId===host.type}catch{}
+  try{keep=nearLED(host.d,e,host.faces?32:48)&&(verify||host.d.getBlock(e)?.typeId===host.type)}catch{}
   if(!keep)clearLED(e)
   else if(host.retryDigit&&host.digits?.length&&!host.number&&host.box?.list?.includes(e))drawLED(host,e,host.value)
+  if(host.retryDigit)repairLED=true
  }
 }
 // EA/EB glyphs occupy 246 px at scale 2.1 with a 135 px/block projection.
@@ -1087,6 +1179,71 @@ function drawLED(host,e,n,ready=false){
   if(!ready&&host.box&&e.kind!==6&&host.digits.length&&num&&!host.number)return queueDigit(e,host,n)
   cancelDigit(e);host.retryDigit=false
   if(e.kind===6||host.digits.length)glyph(host,e,1,e.face,0,num?base+num:0,e.kind===6?1.2458:.5355)
+}
+// A companion number only where the native lens cannot draw the current value.
+// No polling: update from the active cabinet frame, dispose on sleep or unknown duration.
+const slopedFaces=axes=>axes.map(([x,z],i)=>{
+ const [u,v]=axes[(i+1)%4]
+ return {normal:[(x+u)*Math.SQRT1_2,(z+v)*Math.SQRT1_2],yaw:[45,135,-135,-45][i]}
+})
+function clearSeconds(e){
+ const row=e?.secondsView
+ if(!row)return
+ clearCaption(row)
+ row.owner.delete(e)
+ e.secondsView=undefined
+}
+function clearBoxSeconds(c){
+ if(c.secondsViews)for(const e of c.secondsViews)clearSeconds(e)
+}
+function showSeconds(c,e,code,long,solar=false){
+ if(!e.show||e.retry||!viewers.length||!normals[e.face]||c.mode||(!code&&!long))return clearSeconds(e)
+ const amber=code>=325,green=code>=160&&code<=318||code>=322&&code<=324
+ const n=amber?code-324:green?code-(code>321?321:159):code<=159?code:long
+ if(!n||n>9&&e.single||n>99&&!c.extended||
+    e.kind===6&&e.timerFilter>1&&e.timerFilter!==(green?3:2))return clearSeconds(e)
+ try{
+  const face=e.diagonal?slopedNormals[e.face]:e.face
+  const [x,z]=face.normal??normals[face]
+  // The angled model pivots about z=15.375, not the block centre.
+  const pivot=e.diagonal?7.375/16:0
+  const depth=solar?-.19:e.kind===16?-.17:.531-pivot
+  const side=solar?.35:0
+  const [u,v]=normals[e.face]
+  let row=e.secondsView
+  const h=solar?e.height:e.kind===5?-.91:e.kind===11?-1.13:e.kind===16?(e.sections>0?10:18)/16-.5:amber&&e.kind!==6?-.01:0
+  const atlas=n<=99
+  const size=(solar?.34:e.kind===6?1.12:e.kind===16?.32:.50)*(atlas?ledScale:n>=1000?.65:.85)
+  const offset=side+(amber&&!solar&&e.kind!==5&&e.kind!==11?.65:0)
+  if(row&&(row.face!==face||row.h!==h||row.offset!==offset||row.size!==size))clearSeconds(e)
+  row=e.secondsView
+  const anchor=row??{x:e.x-u*pivot+z*offset,y:e.y,z:e.z-v*pivot-x*offset}
+  const list=audience(c.d,anchor,face,depth,solar?1024:2304,row?.audience,null,undefined,true)
+  if(!list.length)return clearSeconds(e)
+  const value=atlas?String.fromCharCode((amber?0xeaa0:green?0xeb00:0xea00)+n):(green?'§a':'§c')+n
+  if(!row){
+   row=e.secondsView=Object.assign(anchor,{face,h,size,offset,text:[],owner:c.secondsViews??=new Set()})
+   row.owner.add(e)
+   addSignRow(c.d,row,face,x,z,depth,e.y+.5+h+.107*size,size,value,atlas)
+  }else if(row.value!==value)writeRow(row.text[0],value)
+  if(row.audience!==list)showRow(row.text[0],list)
+  row.audience=list;row.value=value
+ }catch(err){clearSeconds(e);cost.error=String(err)}
+}
+function companion(c,e,code,long){
+ if(e.diagonal||e.kind===5||e.kind===11||code>=325&&e.kind!==6||long&&code===319||code>=100&&code<=159||code>=259&&code<=318)
+  showSeconds(c,e,code,long)
+ else if(e.secondsView)clearSeconds(e)
+}
+function solarSeconds(c,arr){
+ if(c.mode||c.retry||!nearLED(c.d,c.p,32))return clearBoxSeconds(c)
+ const items=c.solarDigits??=Array.from({length:8},(_,i)=>({
+  x:c.p.x,y:c.p.y,z:c.p.z,face:i>>1,height:(i%2?26.04:21.8)/16-.5,show:true
+ }))
+ for(let i=0;i<8;i++){
+  const group=(i>>1)%2*4+i%2
+  showSeconds(c,items[i],arr[group],c.longRed?.[group],true)
+ }
 }
 function renderSolar(c,t,arr){
  const phase=c.mode===3?1:c.mode===2?0:c.mode===1?(t%2?1:2):solarPhase(arr)
@@ -1192,6 +1349,7 @@ function askCrossing(c,e,p){
  if(a.initial){
   const repeat=a.queued!==undefined
   a.queued??=a.end+Math.min(plan.fallback?plan.rows[0].green:Infinity,driveDelay(plan,0))
+  if(!repeat){c.dirty=true;render(c,t)}
   if(!repeat&&(plan.flags&8))try{p.playSound('random.click',{volume:.6})}catch{}
   return p.sendMessage((repeat?'已受理，无需重复按下。':'已申请过街。')+((plan.flags&16)?'预计等待 '+(a.queued-now+plan.yellow+plan.red)+' 秒。':'请等行人绿灯。'))
  }
@@ -1247,6 +1405,66 @@ function requestWalk(c,pos,p){
  a.pending|=bit
  p.sendMessage('已申请 '+labels[e.group]+'，下一轮绿灯放行。')
 }
+// Both ordinary and eight-way routing use the same presentation and retry policy.
+function timedHead(c,e,t,code,overflow,retry=false){
+ const forced=roadAspect(c.d,e)
+ if(forced!==undefined){code=forced;overflow=0}
+ const extended=code>=100&&code<=159||code>=259&&code<=318
+ if(e.kind===6)e.timerFilter??=settingsAt(c.d,e).timerFilter??0
+ // When a decimal is visible blank only the redundant native A0-F9 segments.
+ // No eligible viewer or unavailable DebugText: keep the compatible native fallback.
+ if(extended&&e.kind!==9){
+  if((e.last===-1||e.face===undefined)&&viewers.length){
+   try{
+    const a=c.d.getBlock(e)?.permutation
+    if(a){e.face=directions.indexOf(a.getState(vmDir));e.diagonal=isSlanted(a,e.kind)}
+   }catch{}
+  }
+  companion(c,e,code,overflow)
+  if(!c.extended||e.secondsView)code=code<=159?319:321
+ }
+ const value=e.kind===16?columnValue(c.mode===1?0:code,t,e.show,e.single):
+  e.kind===6?timerValue(code,e.show,e.single,e.timerFilter):
+  c.mode===1&&e.kind===5?0:visual(code,e.kind,e.show,t,e.single,e.group)
+ const start=profileUntil>=0?Date.now():0
+ paint(c.d,e,value)
+ if(start)cost.paint+=Date.now()-start
+ if(e.retry){
+  if(retry||e.kind===9){c.retry=true;return}
+  // A one-tick loss on a transition to an indefinite wait must not freeze the old number.
+  system.run(()=>{
+   if(!e.retry||!live.has(c)||!c.list?.includes(e))return
+   e.retry=false
+   if(c.eightWay?.on)renderRoute(c,e,c.t,true)
+   else renderChannel(c,e,c.t,true)
+  })
+  return
+ }
+ if(!c.eightWay?.on&&viewers.length)illuminate(c.d,e,value,c)
+ if(!extended&&e.kind!==9)companion(c,e,code,overflow)
+}
+function renderChannel(c,e,t,retry=false){
+ const a=c.call
+ let code=c.frames[e.group],overflow=c.longRed?.[e.group]
+ if(a&&(a.mask&(1<<e.group))&&(e.kind===5||e.kind===6||e.kind===9||e.kind>=14)&&!(a.walk&(1<<e.group))){
+  if(!(a.pending&(1<<e.group))||code>159&&!overflow){code=319;overflow=0}
+ }
+ if(e.kind!==11&&code>=160&&(code<=162||((e.kind===5||e.kind===16)&&code<=318)))c.flash=true
+ if(e.len){
+  const walk=e.group%4===3&&e.kind>=14
+  const color=!e.show||!code||code>=322&&code<=324?0:
+   code===320||code>=325?walk?(c.mode===1?0:1):2:
+   code<=159||code===319?1:3
+  paintRun(c.d,e,color)
+  if(e.retry)c.retry=true
+  return
+ }
+ timedHead(c,e,t,code,overflow,retry)
+}
+function renderRoute(c,e,t,retry=false){
+ const code=e.eightWayId>=0?c.eightWayFrames[e.eightWayId]:c.mode===3?0:319
+ timedHead(c,e,t,code,c.longEight?.[e.eightWayId],retry)
+}
 function render(c,t){
  if(!c.dirty&&c.demand&&c.mode===0&&c.demand.end===Infinity&&!c.retry){c.t=t;return}
  if(!c.dirty&&(c.mode===3||(c.mode===2&&(!viewers.length||t%2))||(c.mode===0&&t%2&&c.t===t-1&&!c.flash)))return
@@ -1262,6 +1480,7 @@ function render(c,t){
  }
  if(!c.solar&&c.eightWay===undefined)c.eightWay=toolMeta(c).eightWay??null
  if(c.eightWay?.on&&!c.solar){
+  c.longRed?.fill(0)
   const partial=!c.dirty&&!c.mode&&t%2===1&&c.t===t-1
   if(c.dirty||!c.approaches)indexApproaches(c)
   c.dirty=false;c.t=t
@@ -1270,15 +1489,17 @@ function render(c,t){
  if(c.dirty&&!c.solar){crossing(c);if(c.windowState?.owner!==c.plan)c.windowState=undefined}
  c.t=t;c.dirty=false
  const arr=c.frames??=new Uint16Array(8)
+ const long=c.plan.total>159||c.plan.smart||c.plan.slots?(c.longRed??=new Uint16Array(8)):c.longRed
+ if(long)long.fill(0)
  const stamp2=profileUntil>=0?Date.now():0
  if(c.plan.smart&&c.mode===0){
-  if(c.demand)c.urgent=demandFrame(c.plan,c.demand,t,arr)
+  if(c.demand)c.urgent=demandFrame(c.plan,c.demand,t,arr,long)
   else{arr.fill(319);c.urgent=false}
  }else if(c.plan.slots&&!c.mode){
-  c.urgent=windowFrame(c.plan,t,c.offset,arr,c.windowState??={})
- }else c.urgent=frame(c.plan,t,c.mode,c.offset,arr)
+  c.urgent=windowFrame(c.plan,t,c.offset,arr,c.windowState??={},undefined,long)
+ }else c.urgent=frame(c.plan,t,c.mode,c.offset,arr,long)
  if(stamp2)cost.phase+=Date.now()-stamp2
- if(c.solar){renderSolar(c,t,arr);watchBoundary(c,t);return}
+ if(c.solar){renderSolar(c,t,arr);solarSeconds(c,arr);watchBoundary(c,t);return}
  const a=c.call
  if(a){
   let green=0
@@ -1296,30 +1517,7 @@ function render(c,t){
  c.flash=false
  for(const e of c.list){
    if(e.retry||e.kind===10)continue
-   let code=arr[e.group]
-   if(a&&(a.mask&(1<<e.group))&&(e.kind===5||e.kind===6||e.kind===9||e.kind>=14)&&!(a.walk&(1<<e.group))){
-    if(!(a.pending&(1<<e.group))||code>159)code=319
-   }
-   if(e.kind!==11&&code>=160&&(code<=162||((e.kind===5||e.kind===16)&&code<=318)))c.flash=true
-   if(!c.extended&&e.kind!==5){
-    if(code>=100&&code<=159)code=319
-    if(code>=259&&code<=318)code=321
-   }
-   if(e.len){
-    const walk=e.group%4===3&&e.kind>=14
-    const color=!e.show||!code||code>=322&&code<=324?0:
-     code===320||code>=325?walk?(c.mode===1?0:1):2:
-     code<=159||code===319?1:3
-    paintRun(c.d,e,color)
-    if(e.retry)c.retry=true
-    continue
-   }
-   const value=e.kind===16?columnValue(c.mode===1?0:code,t,e.show,e.single):
-    e.kind===6?timerValue(code,e.show,e.single,e.timerFilter??=settingsAt(c.d,e).timerFilter??0):
-    c.mode===1&&e.kind===5?0:visual(code,e.kind,e.show,t,e.single,e.group)
-   const stamp3=profileUntil>=0?Date.now():0;paint(c.d,e,value);if(stamp3)cost.paint+=Date.now()-stamp3
-   if(e.retry)c.retry=true
-   else if(viewers.length)illuminate(c.d,e,value,c)
+   renderChannel(c,e,t)
  }
  if(c.demand&&(c.markers||c.demand.step!==0||c.demand.end!==Infinity)){
   try{walkFeedback(c,t)}catch{cost.error='过街提示暂不可用'}
@@ -1355,7 +1553,7 @@ function trackFill(d,p,auto){
  const ch=String.fromCharCode(0x4e00+slot(p)),old=world.getDynamicProperty(id)||''
  if(old.includes(ch)===auto)return
  const data=auto?old+ch:old.replace(ch,'')
- world.setDynamicProperty(id,data||undefined)
+ writeName(world,id,data||undefined)
  if(!old||!data)fillIndex(id,d,!!data)
 }
 function setFill(b,mode){
@@ -1434,7 +1632,7 @@ function refreshFill(players){
 async function fillPanel(p,b){
  const d=b.dimension,pos=b.location
  const old=b.permutation.getState(fillState)??0
- const f=new CustomForm(p,'LED 补光灯')
+ const f=new CustomForm(p,'北辰交通 · '+('LED 补光灯'))
  const mode=dropdown(f,'照明模式',['昼夜自动','常亮','常灭'],old<3?0:old-2)
  f.label('自动模式在世界时间 12500 开灯，23500 关灯。')
  f.button('保存',()=>{
@@ -1535,6 +1733,8 @@ const vmJobs=new Set()
 function vmLight(e,lit){
  const value=e.hidden?13:lit?(e.hue===14?14:e.hue+(e.night?6:0)):0
  if(e.target===value&&(e.hidden||e.lastTint===e.tint))return
+ // Zero-tint lanes stay unlit in both modes. Keep the initial pin pass.
+ if(value>0&&value<13&&e.target>0&&e.target<13&&e.tint&&e.lastTint===e.tint&&/^[hv]0+$/.test(e.tint))return
  e.lastTint=e.tint;e.target=value
  if(!vmJobs.has(e))e.lightIndex=0
  e.remaining=e.w*e.h
@@ -1556,8 +1756,7 @@ function vmPaintTile(e,pos,value,clearing=false){
  }
  return true
 }
-function vmDrain(){
- let budget=48
+function vmDrain(budget=48){
  for(const e of vmJobs){
   const n=e.w*e.h
   while(budget&&e.remaining){
@@ -1570,7 +1769,8 @@ function vmDrain(){
    try{if(!vmPaintTile(e,pos,e.target))e.retryLight=true}
    catch{e.retryLight=true}
   }
-  if(e.retryLight)boardRevision=-1
+  if(e.retryLight){if(!e.lightMiss)boardRevision=-1;e.lightMiss=true}
+  else e.lightMiss=false
   if(!e.remaining)vmJobs.delete(e)
   if(!budget){
    // A large or continuously changing screen must yield to the other screens.
@@ -1617,7 +1817,7 @@ function vmSleep(e){
  if(!screens.size&&!live.size&&!wakeBoards.size&&!vmJobs.size&&timer!==undefined){system.clearRun(timer);timer=undefined}
 }
 function vmForget(e){
- world.setDynamicProperty(e.id,undefined)
+ writeName(world,e.id,undefined)
  vmRetire(e)
 }
 function vmRetire(e,replacement){
@@ -1756,8 +1956,8 @@ function vmWake(e,config,level){
   if(!config){
    // Verify each crossed chunk on approach, not each tile on every tick.
    const verify=i=>{
-    const pos=vmTile(e,i),b=e.d.getBlock(pos)
-    if(!b){boardRevision=-1;return false}
+    const pos=vmTile(e,i),b=wireBlock(e.d,wirePos(pos))
+    if(!b){if(!e.missed)boardRevision=-1;e.missed=true;return false}
     if(vmMatch(b,e.face)){
      if(e.target!==undefined&&b.permutation.getState('lds:glow')!==tileGlow(e,pos,e.target))e.target=undefined
      return true
@@ -1770,7 +1970,11 @@ function vmWake(e,config,level){
   }
   e.centerSteps=config.centerSteps
   e.hidden=!!config.hidden
-  if(config.enabled!==false&&config.follow)config=boardNotice(e,config)
+  const closure=closureBoards.get(e.id)
+  if(closure&&closure.state.mode!=='通行'){
+   config={...config,enabled:true,hidden:false,styles:undefined,guide:undefined,pages:undefined,style:0,rows:[closure.state.name+'封闭','请绕行'],color:1,mode:0}
+   e.hidden=false
+  }else if(config.enabled!==false&&config.follow)config=boardNotice(e,config)
   if(config.enabled===false){
    if(e.noticeId)vmLive.add(e)
    e.disabled=true
@@ -1782,9 +1986,9 @@ function vmWake(e,config,level){
   if(!e.text){e.disabled=true;vmLive.add(e);vmLight(e,false)}
   if(e.text){
    e.night=(level??fillLevel())===2
-   vmLive.add(e);vmLight(e,true);ensureTimer()
+   e.missed=false;vmLive.add(e);vmLight(e,true);ensureTimer()
   }
- }catch(err){if(e.guide)console.warn("LD guide "+err);vmSleep(e)}
+ }catch(err){if(e.guide)console.warn("LD guide "+err);const rev=boardRevision;vmSleep(e);if(e.missed)boardRevision=rev;e.missed=true}
 }
 function vmSave(r,old,cfg,part){
  // When changing bounds, persist both new rectangles before retiring the original.
@@ -1793,18 +1997,18 @@ function vmSave(r,old,cfg,part){
   const created=[]
   const add=(id,value)=>{
    if(world.getDynamicProperty(id)!==undefined)throw Error('目标屏幕已变更，请重新打开。')
-   world.setDynamicProperty(id,JSON.stringify(value))
+   writeName(world,id,JSON.stringify(value))
    created.push(id)
   }
   try{
    add(r.id,cfg)
    if(part)add(part.r.id,part.cfg)
-   world.setDynamicProperty(old.id,undefined)
+   writeName(world,old.id,undefined)
   }catch(err){
-   for(const id of created)world.setDynamicProperty(id,undefined)
+   for(const id of created)writeName(world,id,undefined)
    throw err
   }
- }else world.setDynamicProperty(r.id,JSON.stringify(cfg))
+ }else writeName(world,r.id,JSON.stringify(cfg))
  if(old){
   vmRetire(old,r)
   if(old.id===r.id){r.target=old.target;r.lastTint=old.lastTint}
@@ -1813,9 +2017,20 @@ function vmSave(r,old,cfg,part){
  vmWake(r,cfg)
  if(part){vmIndex(part.r);vmWake(part.r,part.cfg)}
 }
+function refreshBoardLight(e,night){
+ if(e.night===night&&!e.retryLight)return
+ e.night=night
+ if(e.retryLight){e.retryLight=false;e.target=undefined}
+ vmLight(e,e.playback?.mode!==6||e.playback.rows.some(Boolean))
+}
 function vmRefresh(level){
  if(vmLive.size)level??=fillLevel()
- if(boardRevision===viewRevision&&(!vmLive.size||boardNight===(level===2)))return
+ if(boardRevision===viewRevision){
+  if(!vmLive.size||boardNight===(level===2))return
+  boardNight=level===2
+  for(const e of vmLive)if(e.text&&!e.disabled)refreshBoardLight(e,boardNight)
+  return
+ }
  boardRevision=viewRevision
  const next=new Set()
  for(const v of viewers)vmNear(v.player.dimension,v.p,e=>{
@@ -1833,11 +2048,7 @@ function vmRefresh(level){
    else if(wakeBoards.size<1024){wakeBoards.add(e);ensureTimer()}
    else boardRevision=-1
   }
-  else if(e.night!==(level===2)||e.retryLight){
-   e.night=level===2
-   if(e.retryLight){e.retryLight=false;e.target=undefined}
-   vmLight(e,e.playback?.mode!==6||e.playback.rows.some(Boolean))
-  }
+  else refreshBoardLight(e,boardNight)
  }
 }
 function vmExtend(b){
@@ -2036,7 +2247,7 @@ async function vmPanel(p,b,resume){
  const original=old?world.getDynamicProperty(old.id):undefined
  if(resume)checkBoardDraft(resume,r,old,original)
  const cfg=original?JSON.parse(original):{}
- const f=new CustomForm(p,'电子情报板 · '+r.w+' × '+r.h)
+ const f=new CustomForm(p,'北辰交通 · '+('电子情报板 · '+r.w+' × '+r.h))
  const flag=v=>new ObservableBoolean(v,{clientWritable:true})
  const clockVisible=new ObservableBoolean(false),weekdayVisible=new ObservableBoolean(false)
  const allowSync=new ObservableBoolean(true),showSync=new ObservableBoolean(false)
@@ -2069,7 +2280,7 @@ async function vmPanel(p,b,resume){
  const select=(name,v,items,visible)=>f.dropdown(name,v,items.map((label,value)=>({label,value})),visible?{visible}:{})
  function saveLock(value){
   if(!old)throw Error('先保存整屏，再锁定尺寸。')
-  world.setDynamicProperty(old.id,JSON.stringify({...cfg,lock:value}))
+  writeName(world,old.id,JSON.stringify({...cfg,lock:value}))
   p.sendMessage(value?'已锁定整屏尺寸，保留原内容。':'已解除尺寸锁定，保留原内容。')
  }
  if(resume)f.label('已恢复未保存的整屏设置，请确认后保存。')
@@ -2258,10 +2469,50 @@ function retryDevices(c){
  for(const e of c.list)e.retry=false
  c.retry=false;c.dirty=true;retries.add(c)
 }
+// Share controller buckets. Only the old and new neighbourhoods participate
+// when an observer moves. No second world-wide device registry.
+let machineCount=0,machineView=[]
+function watchMachine(e,d,p,radius,visit){
+ const k=cell(d,p.x>>7,p.z>>7)
+ if(!cells.has(k))cells.set(k,new Set())
+ const bucket=cells.get(k),group=bucket.machines??=new Set()
+ group.add(e);machineCount++
+ e.spatial={d,p,radius,visit}
+ e.unwatch=()=>{
+  if(!group.delete(e))return
+  machineCount--
+  if(!group.size&&!bucket.size)cells.delete(k)
+ }
+}
+function visitMachines(players){
+ if(machineView.length===players.length&&players.every((p,i)=>{
+  const v=machineView[i]
+  return p===v.player&&v.d.id===p.dimension.id&&dist(p.location,v.p)<.01
+ }))return
+ const next=players.map(player=>({player,d:player.dimension,p:{...player.location}}))
+ const local=new Set()
+ for(const {d,p} of [...machineView,...next]){
+  const x=p.x>>7,z=p.z>>7
+  for(let i=x-2;i<=x+2;i++)for(let j=z-2;j<=z+2;j++){
+   const group=cells.get(cell(d,i,j))?.machines
+   if(group)for(const e of group)local.add(e)
+  }
+ }
+ machineView=next
+ for(const e of local){
+  const m=e.spatial
+  let zone
+  for(const v of next)if(m.d.id===v.d.id&&dist(m.p,v.p)<m.radius**2){
+   zone=(zone??'')+v.player.id+'/'+(v.p.x>>4)+'/'+(v.p.z>>4)+';'
+  }
+  if(zone||m.zone)try{m.visit(e,zone?players:null,zone!==m.zone)}catch(err){console.warn("LD Signal viewer "+err);continue}
+  m.zone=zone
+ }
+}
 function refresh(){
-  if(screens.size)checkScreens()
   if(!cells.size&&!live.size&&!fillCells.size&&!vmCells.size)return
   const players=world.getAllPlayers()
+  if(machineCount)visitMachines(players)
   const level=fillCells.size?refreshFill(players):undefined
   if(!cells.size&&!live.size&&!vmCells.size)return
   const stamp4=profileUntil>=0?Date.now():0;updateViewers(players,true);if(stamp4)cost.view+=Date.now()-stamp4
@@ -2304,9 +2555,496 @@ function refresh(){
   scannedView=viewRevision
 }
 let timer,scan,indexed=false
+// Dedicated road groups share only the device ownership checks.
+const roads=[],roadIndex=new Map(),roadHeads=new Map(),roadDoors=new Map(),closureBoards=new Map()
+const remoteGroup='lds:road_group'
+const controlled=e=>roadDoors.has(e.id)
+const roadPermit=e=>roadDoors.get(e.id)?.roadPermit(e)??false
+function roadAspect(d,e){
+ if(roadHeads.size)return roadHeads.get(key(d,e))?.roadAspect(d,e)
+}
+function roadIndexState(slot,old,next){
+ const r=roadIndex.get(slot)
+ for(const [field,map] of [['heads',roadHeads],['doors',roadDoors],['boards',closureBoards]]){
+  if(old[field]===next[field])continue
+  for(const v of old[field])map.delete(v.id??v)
+  for(const v of next[field])map.set(v.id??v,r)
+ }
+}
+function registerRoad(slot){
+ const r=makeRoad(slot)
+ roads.push(r);roadIndex.set(slot,r)
+ return r
+}
+function loadRoads(){
+ for(const r of roads)r.stop()
+ roads.length=0
+ for(const m of [roadIndex,roadHeads,roadDoors,closureBoards])m.clear()
+ for(const id of world.getDynamicPropertyIds()){
+  const match=/^lds:municipal(?:_(\d+))?$/.exec(id)
+  if(match)registerRoad(Number(match[1]??0))
+ }
+ roads.sort((a,b)=>a.slot-b.slot)
+ for(const r of roads)r.restore()
+}
+function createRoad(raw){
+ const name=raw.trim()
+ if(!name||name.length>16||/[§\r\n]/.test(name)||roads.some(r=>r.state.name===name))throw Error('请输入唯一组名，限 1–16 字。')
+ const slot=Math.max(4,(roads.at(-1)?.slot??0)+1)
+ const r=registerRoad(slot)
+ try{r.roadSave({...r.state,name})}catch(err){roadIndex.delete(slot);roads.pop();throw err}
+ return r
+}
+function remoteInHand(p,token){
+ if(!p.isValid||!p.hasTag('ldsignal.edit')||p.selectedSlotIndex!==token.index)throw Error('请保持手持原遥控器，并检查权限。')
+ const inv=p.getComponent('minecraft:inventory').container,item=inv.getItem(token.index)
+ if(item?.typeId!=='bct:remote'||item.getDynamicProperty(remoteGroup)!==token.id)throw Error('遥控器已更换，请重新操作。')
+ return {inv,item}
+}
+function writeRemote(p,token,r){
+ const {inv,item}=remoteInHand(p,token)
+ item.setDynamicProperty(remoteGroup,r?.slot)
+ item.setLore(r?['管制组 #'+r.slot+' · '+r.state.name]:[])
+ inv.setItem(token.index,item)
+ token.id=r?.slot
+ if(remoteInHand(p,token).item.getDynamicProperty(remoteGroup)!==token.id)throw Error('写入失败。')
+}
+function roadMenuRemote(p,token,page=0){
+ const f=new CustomForm(p,'交通管制 · 写入遥控器')
+ const input=new ObservableString('',{clientWritable:true})
+ f.textField('新管制组名称',input)
+ function button(label,fn){
+  f.button(label,()=>{
+   f.close()
+   try{remoteInHand(p,token);fn()}catch(err){if(p.isValid)p.sendMessage(String(err.message??err))}
+  })
+ }
+ function choose(r){
+  writeRemote(p,token,r)
+  p.sendMessage(r?'已写入「'+r.state.name+'」':'已清除本遥控器的绑定。')
+ }
+ button('创建并写入',()=>choose(createRoad(input.getData())))
+ if(token.id!==undefined)button('仅清除本遥控器绑定',()=>choose(undefined))
+ for(const r of roads.slice(page*10,page*10+10))
+  button('#'+r.slot+' · '+r.state.name+' · '+r.state.mode,()=>choose(r))
+ const flip=n=>system.run(()=>{if(p.isValid)roadMenuRemote(p,token,n).catch(err=>p.sendMessage(String(err)))})
+ if(page)button('上一页',()=>flip(page-1))
+ if(roads.length>(page+1)*10)button('下一页',()=>flip(page+1))
+ return f.show()
+}
+function cabinetClosures(c){
+ const groups=new Set()
+ for(const head of c.list??[]){
+  const r=roadHeads.get(key(c.d,head))
+  if(r&&r.state.mode!=='通行')groups.add(r.state.name+' · '+r.state.mode)
+ }
+ return [...groups]
+}
+function makeRoad(slot){
+ const suffix=slot?'_'+slot:''
+ const remoteKey='lds:municipal'+suffix
+ const defaultName=slot?'专用组 '+(slot+1):'市府大路'
+ const emptyRoad=()=>({name:defaultName,doors:[],heads:[],boards:[],mode:'通行'})
+ let roadControl=emptyRoad(),roadTimer,roadReady=0
+ const controlled=e=>roadControl.doors.includes(e.id)
+ const roadGates=()=>roadControl.doors.map(id=>gateManager?.gates.get(id))
+ // Limit temporary chunk tickets to the two entrances. Persist only successful adds.
+ const areaKey='lds:municipal_areas'+suffix
+ function roadAreas(add){
+  const areas=JSON.parse(world.getDynamicProperty(areaKey)??'[]'),keep=[]
+  if(!add){
+   for(const a of areas){
+    if(!/^lds_road_[0-9]+_[0-9]+$/.test(a.name))continue
+    try{world.getDimension(a.dim).runCommand('tickingarea remove '+a.name)}catch{keep.push(a)}
+   }
+   if(areas.length)world.setDynamicProperty(areaKey,keep.length?JSON.stringify(keep):undefined)
+   return
+  }
+  const sites=roadGates()
+  if(!sites.length){
+   const seen=new Set()
+   for(const h of roadControl.heads){
+    const id=h.dim+':'+(h.pos.x>>4)+','+(h.pos.z>>4)
+    if(seen.has(id))continue
+    seen.add(id)
+    sites.push({d:world.getDimension(h.dim),g:{p:h.pos,n:1,axis:0}})
+   }
+  }
+  sites.forEach((e,i)=>{
+   if(!e||areas.some(a=>a.i===i))return
+   const {p,axis,n}=e.g,d=e.d,name='lds_road_'+Date.now()+''+slot+'_'+i
+   const x=p.x+(axis?0:n-1),z=p.z+(axis?n-1:0)
+   try{
+    if(d.runCommand('tickingarea add '+[p.x-32,p.y,p.z-32,x+32,p.y,z+32,name].join(' ')).successCount){
+     areas.push({i,dim:d.id,name})
+     world.setDynamicProperty(areaKey,JSON.stringify(areas))
+    }
+   }catch(err){console.warn('LD Signal 区块加载失败 '+err)}
+  })
+ }
+ function roadAspect(d,e){
+  if(roadControl.mode==='通行'||!roadControl.heads.some(h=>h.id===key(d,e)))return
+  return e.kind===6?0:roadControl.mode==='黄灯'&&e.roadAmber?320:319
+ }
+ function roadRefresh(){
+  for(const c of live){
+   let changed=false
+   for(const e of c.list)if(roadControl.heads.some(h=>h.id===key(c.d,e))){
+    e.roadAmber=roadControl.mode==='黄灯'&&eightWayAspect(e.last)===3
+    forgetAspect(e);changed=true
+   }
+   if(changed){c.dirty=true;render(c,half())}
+  }
+  for(const set of vmCells.values())for(const e of set)if(roadControl.boards.includes(e.id)){
+   vmSleep(e);e.disabled=false;boardRevision=-1
+  }
+ }
+ function roadSave(next){
+  world.setDynamicProperty(remoteKey,JSON.stringify(next))
+  roadIndexState(slot,roadControl,next)
+  roadControl=next
+ }
+ // Sleeping cabinets will resume their current phase when a viewer returns.
+ function roadOffline(amber){
+  for(const h of roadControl.heads){
+   try{
+    const d=world.getDimension(h.dim),b=d.getBlock(h.pos)
+    if(!b||b.typeId!==kinds[h.kind]||ownerAt(d,h.pos))continue
+    const a=b.permutation,green=a.getState('lds:u')===10?a.getState('lds:t')===3:a.getState('lds:s')===1
+    const yellow=a.getState('lds:u')===10&&a.getState('lds:t')===2
+    paint(d,{...h.pos,kind:h.kind,last:-1},h.kind===6?0:amber&&(green||yellow)?320:319)
+   }catch{}
+  }
+ }
+ function hasLights(){return roadControl.heads.some(h=>h.kind!==6)}
+ function validateGroup(){
+  if(!roadControl.doors.length&&!hasLights())throw Error('请至少绑定一扇门或一盏入口灯。倒计时和情报板不能单独封路。')
+  roadGates().forEach((e,i)=>{
+   if(!e||e.g.removing)throw Error('第 '+(i+1)+' 扇门缺失，请检查绑定。')
+   if(e.g.source)throw Error('第 '+(i+1)+' 扇门仍有独立控制源。')
+  })
+ }
+ function beginClosure(){
+  checkRemote()
+  validateGroup()
+  roadSet(hasLights()?'黄灯':'关门中')
+ }
+ function redConfirmed(){
+  if(!roadControl.heads.length)return roadControl.doors.length>0
+  try{
+   return roadControl.heads.every(h=>{
+    const b=world.getDimension(h.dim).getBlock(h.pos)
+    if(b?.typeId!==kinds[h.kind])return false
+    const a=b.permutation
+    const expect=isSlanted(a,h.kind)?[1,h.kind===6?0:1,10]:encoding[h.kind===6?0:319]
+    return ['lds:s','lds:t','lds:u'].every((k,i)=>a.getState(k)===expect[i])
+   })
+  }catch{return false}
+ }
+ // A missing block or unloaded chunk is never a falling edge.
+ let wireTask
+ function wireLevel(input=roadControl.input){
+  if(!input)return false
+  try{
+   const b=world.getDimension(input.dim).getBlock(input.pos)
+   if(b?.typeId!==input.type)return
+   if(input.type==='minecraft:lever')return b.permutation.getState('open_bit')
+   const power=b.permutation.getState('redstone_signal')??b.getRedstonePower()
+   if(typeof power==='number')return power>0
+  }catch{}
+ }
+ function checkRemote(){
+  if(roadControl.wired||wireLevel()!==false)throw Error('红石优先，请检查输入并等待断电解封完成。')
+ }
+ function wireUpdate(){
+  const high=wireLevel(),s=roadControl
+  if(high===undefined)return
+  if(!high){
+   if(s.wired&&s.mode!=='解封中')roadSet('解封中',true)
+   return
+  }
+  if(!s.wired||s.mode==='解封中'){
+   // Reassertion while opening keeps the entrance red throughout.
+   roadSet(!hasLights()?'关门中':s.mode==='通行'?'黄灯':s.mode==='解封中'?'清场':s.mode,true)
+   return
+  }
+  if(s.mode==='清场'&&system.currentTick>=roadReady){
+   if(!redConfirmed()){
+    if(system.currentTick%20<2)roadOffline(false)
+    return
+   }
+   if(roadGates().every(e=>e&&!e.g.removing&&!e.g.source))roadSet('关门中')
+  }
+  if(s.mode==='关门中'&&system.currentTick%20<2){
+   for(const e of roadGates())if(e?.stop&&!e.g.removing&&!e.g.source&&system.currentTick>=e.next)gateService().remote(e,false)
+  }
+ }
+ function watchInput(){
+  if(wireTask!==undefined)system.clearRun(wireTask)
+  wireTask=roadControl.input?system.runInterval(wireUpdate,2):undefined
+ }
+ function bindInput(b){
+  const input={dim:b.dimension.id,pos:b.location,type:b.typeId}
+  if(roadControl.input){
+   if(key(b.dimension,b.location)!==roadControl.input.id)throw Error('请先在菜单移除旧输入。')
+   roadSave({...roadControl,input:undefined});watchInput()
+   return '已解绑红石输入'
+  }
+  validateGroup()
+  if(wireLevel(input)!==false)throw Error('请先断电再绑定。')
+  input.id=key(b.dimension,b.location)
+  const xyz=[input.pos.x,input.pos.y,input.pos.z].join('/')
+  for(const e of gateService().gates.values())if(e.d.id===input.dim&&e.g.output===xyz)throw Error('不能使用门的输出拉杆。')
+  if(roads.some(r=>r.state.input?.id===input.id))throw Error('输入已被其他组使用。')
+  roadSave({...roadControl,input});watchInput()
+  return '已绑定红石输入 · '+roadControl.name
+ }
+ function roadPermit(e){
+  if(roadControl.input&&(roadControl.wired?wireLevel()!==!e.g.target:wireLevel()!==false))return false
+  return e.g.target===1?roadControl.mode==='解封中':roadControl.mode==='关门中'&&redConfirmed()
+ }
+ function roadSet(mode,wired=roadControl.wired){
+  if(!roadControl.doors.length&&mode==='解封中')mode='通行'
+  if(!roadControl.doors.length&&mode==='清场')mode='关门中'
+  roadSave({...roadControl,mode,wired:mode==='通行'?undefined:wired})
+  roadReady=system.currentTick+(mode==='黄灯'?60:mode==='清场'?100:0)
+  if(roadTimer!==undefined)system.clearRun(roadTimer)
+  roadTimer=undefined
+  if(['黄灯','关门中','解封中'].includes(mode))roadTimer=system.runInterval(roadTick,10)
+  roadAreas(mode!=='通行'&&mode!=='已封闭')
+  roadRefresh()
+  if(mode!=='通行')roadOffline(mode==='黄灯')
+  if(mode==='关门中'||mode==='解封中'){
+   for(const e of roadGates())if(e&&!e.g.removing&&!e.g.source)gateService().remote(e,mode==='解封中')
+  }
+ }
+ function roadTick(){
+  const mode=roadControl.mode
+  if(mode==='黄灯'){
+   if(system.currentTick>=roadReady)roadSet('清场')
+   else if(system.currentTick===roadReady-50)roadOffline(true)
+   return
+  }
+  const open=mode==='解封中'
+  if(!open&&mode!=='关门中')return
+  const doors=roadGates()
+  for(const e of doors)if(e&&!e.g.removing&&e.stop?.startsWith('区块未加载')&&system.currentTick>=e.next)gateService().remote(e,open)
+  if(roadControl.input&&(roadControl.wired?wireLevel()!==!open:wireLevel()!==false))return
+  if(!doors.length&&!open&&!redConfirmed()){roadOffline(false);return}
+  if(doors.every(e=>e&&!e.g.removing&&!e.stop&&e.check&&e.g.target===+open&&e.g.progress===+open))
+   roadSet(open?'通行':'已封闭')
+ }
+ function roadBind(b){
+  checkRemote()
+  if(roadControl.mode!=='通行')throw Error('请先完成解封。')
+  const d=b.dimension,pos=b.location,k=kinds.indexOf(b.typeId)
+  if(b.typeId==='minecraft:lever'||b.typeId==='minecraft:redstone_wire')return bindInput(b)
+  if(roadControl.input)throw Error('修改设备前请先移除红石输入。')
+  let field,id,value
+  if(b.typeId==='bct:gate'){
+   const e=gateService().owner(d,pos)
+   if(!e||e.g.removing||e.g.source||e.g.progress!==1||e.g.target!==1)throw Error('请先断开控制源并将门完全打开。')
+   field='doors';id=value=e.id
+  }else if(b.typeId===vmType){
+   field='boards';id=value=vmAt(d,pos)?.id
+  }else if([0,1,2,3,4,6,7,8].includes(k)&&ownerAt(d,pos)){
+   field='heads';id=key(d,pos);value={id,dim:d.id,pos,kind:k}
+  }
+  if(!id)throw Error('请选择已打开的门、已接线的机动车灯、非机动车灯、倒计时或已配置的情报板。')
+  const old=roadControl[field],rest=old.filter(v=>(v.id??v)!==id),add=rest.length===old.length
+  const other=roads.find(r=>r.slot!==slot&&r.state[field].some(v=>(v.id??v)===id))
+  if(other)throw Error('设备已属于「'+other.state.name+'」，请先在那里解绑。')
+  if(add&&field!=='doors'&&rest.length>=64)throw Error('此类设备已达 64 个。')
+  if(add)rest.push(value)
+  roadSave({...roadControl,[field]:rest})
+  return roadControl.name+' · '+(add?'已绑定 ':'已解绑 ')+id
+ }
+ function roadPanel(p,token){
+  const state=roadControl,f=new CustomForm(p,roadControl.name+' · '+state.mode)
+  const action=(name,fn,admin=false)=>f.button(name,()=>{
+   f.close()
+   if(!p.isValid||!p.hasTag('ldsignal.edit'))return
+   try{
+    remoteInHand(p,token)
+    if(!admin)checkRemote()
+    if(state!==roadControl)throw Error('状态已改变，请重新查看。')
+    fn()
+    p.sendMessage(roadControl.name+' · '+roadControl.mode)
+   }catch(err){p.sendMessage(String(err.message??err))}
+  })
+  action('更换或新建管制组',()=>system.run(()=>roadMenuRemote(p,token).catch(err=>p.sendMessage(String(err)))),true)
+  f.label('潜行点设备绑定或解绑 · 门 '+state.doors.length+' · 入口灯 '+state.heads.filter(h=>h.kind!==6).length+' · 情报板 '+state.boards.length)
+  roadGates().forEach((e,i)=>f.label('门 '+(i+1)+' · '+(e?(e.stop||'开度 '+Math.round(e.g.progress*100)+'%'):'设备缺失')))
+  if(state.input){
+   const level=wireLevel()
+   f.label('红石 '+state.input.id+' · '+(level===undefined?'输入不可读，请恢复原输入':level?'通电接管':state.wired?'等待所有门全开':'断电 · 遥控可用'))
+   if(!state.wired&&state.mode==='通行'&&level!==true)action('移除红石输入',()=>{
+    if(wireLevel()===true)throw Error('请先断电。')
+    roadSave({...state,input:undefined});watchInput()
+   },true)
+   if(state.wired||level!==false)return f.show()
+  }else f.label('潜行点断电的拉杆或红石粉，绑定封路输入。')
+  if(state.mode==='通行'){
+   action(!hasLights()?'关闭已绑定的门':state.doors.length?'准备封路 · 入口转红':'仅管制入口灯',beginClosure)
+   const field=new ObservableString(state.name,{clientWritable:true})
+   f.textField('分组名称',field)
+   action('保存组名',()=>{
+    const name=field.getData().trim()
+    if(!name||name.length>16||/[§\r\n]/.test(name)||roads.some(r=>r.slot!==slot&&r.state.name===name))
+     throw Error('组名须唯一，长度 1–16，不能含换行或颜色代码。')
+    roadSave({...state,name});writeRemote(p,token,roadIndex.get(slot))
+    p.sendMessage('已保存组名 '+name)
+   })
+   action('清空绑定…',()=>{
+    const confirm=new CustomForm(p,'清空「'+state.name+'」的设备绑定？')
+    confirm.button('确认清空',()=>{confirm.close();try{remoteInHand(p,token);checkRemote();if(roadControl===state){roadSave({...emptyRoad(),name:state.name});watchInput()}}catch{}})
+    confirm.show().catch(()=>{})
+   })
+  }else{
+   if(state.doors.length&&(state.mode==='清场'||state.mode==='关门中')){
+    roadOffline(false)
+    if(!redConfirmed())f.label('入口红灯尚未确认，请检查灯具及区块。')
+    action('确认道路已清空 · 关门或重试',()=>{
+     if(system.currentTick<roadReady||!redConfirmed())throw Error('请等待清场并确认所有入口红灯。')
+     roadSet('关门中')
+    })
+   }
+   if(state.doors.length&&(state.mode==='关门中'||state.mode==='解封中'))action(hasLights()?'暂停 · 保持红灯':'暂停门体',()=>roadSet('清场'))
+   action(!state.doors.length?'解除入口灯管制':hasLights()?'解封 · 全部门开启后恢复':'打开已绑定的门',()=>roadSet('解封中'))
+  }
+  return f.show()
+ }
+
+ function restore(){
+   roadControl=JSON.parse(world.getDynamicProperty(remoteKey)??'null')??emptyRoad()
+   roadControl.name??=defaultName
+   roadIndexState(slot,emptyRoad(),roadControl)
+   watchInput()
+   if(roadControl.mode==='通行'&&world.getDynamicProperty(areaKey))roadAreas(false)
+   if(roadControl.mode!=='通行')roadSet(roadControl.mode==='解封中'?'解封中':roadControl.mode==='已封闭'?'已封闭':'清场')
+ }
+ function stop(){
+   if(wireTask!==undefined)system.clearRun(wireTask)
+   wireTask=undefined
+   roadAreas(false)
+   if(roadTimer!==undefined)system.clearRun(roadTimer)
+   roadTimer=undefined
+ }
+ return {slot,get state(){return roadControl},restore,stop,controlled,checkRemote,beginClosure,roadPermit,roadAspect,roadPanel,roadBind,roadSet,roadSave,redConfirmed,roadGates,areaKey}
+}
+
+let gateManager
+// Shared wall clock for visible gate screens only. No block reads, writes or world scan.
+const gateClocks=new Set()
+let gateClockTimer,gateClockSecond,gateClockPage,lastGatePulse
+// Per row: vertical offset in model units, DebugText scale. Index 0 is portrait.
+const gateTimeLayout=[
+ [[4,.36],[1.65,.40],[-1.65,.34],[-4,.36]],
+ [[1.18,.39],[-1.18,.36]]
+]
+const gateWelcomeLayout=[
+ [[1.8,.59],[-1.8,.59],[0,.46],[0,.40]],
+ [[0,.48],[0,.36]]
+]
+const gateWelcomePage={layout:gateWelcomeLayout,lines:[['§l欢迎','§l光临','',''],['§l欢迎光临','']]}
+function gateClockLines(ms){
+ const sec=Math.floor(ms/1000)
+ if(sec!==gateClockSecond){
+  gateClockSecond=sec
+  if(sec%9>=6)gateClockPage=gateWelcomePage
+  else{
+   const t=new Date(ms+28800000)
+   const two=n=>String(n).padStart(2,'0')
+   const time=clockText(ms,true)
+   const date=two(t.getUTCMonth()+1)+'-'+two(t.getUTCDate())
+   const weekday='星期'+'日一二三四五六'[t.getUTCDay()]
+   gateClockPage={layout:gateTimeLayout,lines:[
+    ['§l'+time.slice(0,5),'§l'+time.slice(6),date,weekday],
+    ['§l'+time,date+' '+weekday]
+   ]}
+  }
+ }
+ return gateClockPage
+}
+function detachGateClock(v){
+ gateClocks.delete(v);v.gateClock=undefined
+ if(!gateClocks.size&&gateClockTimer!==undefined){
+  system.clearRun(gateClockTimer);gateClockTimer=undefined
+ }
+}
+function gateRowY(type,base,offset,scale){
+ return base+((type?19.5:19.2)+offset)/16+.115*scale
+}
+// Keep the same shapes and per-viewer copies when pages change or the gate moves.
+function placeGateRow(v,text,layout){
+ const row=rowsByShape.get(text),[dy,size]=layout
+ const loc={...row.loc,x:v.x+.5+v.dx*5.12/16,z:v.z+.5+v.dz*5.12/16,y:gateRowY(v.gateType,v.y,dy,size)}
+ row.loc=loc
+ text.scale=size;text.setLocation(loc)
+ for(const copy of row.copies){copy.scale=size;copy.setLocation(loc)}
+}
+function refreshGateClock(v,page){
+ if(v.gateClock===page)return
+ const type=v.gateType,lines=page.lines[type],layout=page.layout[type]
+ const resize=v.gateLayout!==layout
+ for(let i=0;i<lines.length;i++){
+  const text=v.text[i],line=lines[i]?v.clockTint+lines[i]:' '
+  if(resize)placeGateRow(v,text,layout[i])
+  if(rowsByShape.get(text).line!==line)writeRow(text,line)
+ }
+ v.gateLayout=layout;v.gateClock=page
+}
+function pulseGateClocks(){
+ const ms=Date.now(),second=Math.floor(ms/1000)
+ if(lastGatePulse===second)return
+ lastGatePulse=second
+ const page=gateClockLines(ms)
+ for(const v of gateClocks){
+  try{refreshGateClock(v,page)}catch{clearCaption(v)}
+ }
+}
+function gateCaption(v,d,pos,x,z,list,lines,type,clock=false){
+ const page=clock?gateClockLines(Date.now()):null
+ const yaw=x?-90*x:z>0?180:0
+ const signature=clock?'clock|'+yaw+'|'+type:[yaw,type,...lines].join('|')
+ const moved=v.x!==pos.x||v.y!==pos.y||v.z!==pos.z
+ v.x=pos.x;v.y=pos.y;v.z=pos.z;v.dx=x;v.dz=z;v.gateType=type
+ if(!v.text||v.signature!==signature){
+  clearCaption(v)
+  if(clock)lines=page.lines[type]
+  const layout=clock?page.layout[type]:lines.map((line,i)=>{
+   const n=Array.from(line).length
+   const size=type?(n>=4 ? .47 : .55):(n>=4 ? .30 : n===3 ? .40 : .59)
+   return [lines.length===1?0:(i?-1:1)*(type?1.25:1.8),size]
+  })
+  Object.assign(v,{text:[],signature,list:[],gateLayout:layout,clockTint:type?'§f':'§c'})
+  for(const [i,line] of lines.entries()){
+   const [dy,size]=layout[i],y=gateRowY(type,pos.y,dy,size)
+   // Cancel the sign helper's lateral inset for a centered equipment display.
+   addSignRow(d,v,{yaw},x,z,-5.12/16,y,size,line?v.clockTint+line:' ',false,-.012*size)
+  }
+ }else if(moved){
+  for(const [i,text] of v.text.entries())placeGateRow(v,text,v.gateLayout[i])
+ }
+ if(clock){
+  refreshGateClock(v,page)
+  gateClocks.add(v)
+  if(gateClockTimer===undefined)gateClockTimer=system.runInterval(pulseGateClocks,4)
+ }
+ if(v.list.length!==list.length||list.some((p,i)=>p!==v.list[i])){
+  for(const text of v.text)showRow(text,list)
+  v.list=list
+ }
+}
+function gateService(){
+ return gateManager??=gateSystem({world,system,BlockPermutation,CustomForm,ObservableString,dropdown,dist,controllerAt,boxes,signAspect,labels,caption:gateCaption,clearCaption,setOutput,watchMachine,managed:controlled,permit:roadPermit})
+}
 function index(){
   if(indexed)return
-  for(const id of world.getDynamicPropertyIds()){
+  for(const id of restoreNames(world)){
+    if(id.startsWith("rg1:")){railGate.restore(id);continue}
+    if(id.startsWith("bct1:")){gateService().restore(id);continue}
+    if(id.startsWith("xc2:")){restorePost(id);continue}
     if(id.startsWith('vb1:')){
      const split=id.lastIndexOf(':')
      try{vmIndex(vmRecord(world.getDimension(id.slice(4,split)),...id.slice(split+1).split(',').map(Number)))}catch{}
@@ -2327,11 +3065,23 @@ function index(){
       }
     }catch(err){console.warn('LD Signal '+String(err))}
   }
+  loadRoads()
   indexed=true
 }
 function halt(){
+ railGate.halt()
+  for(const e of posts.values()){
+   if(e.travel!==e.target&&e.data.progress!==e.travel)e.save()
+   sleepPost(e)
+  }
+  postGroups=undefined;posts.clear();postWork.clear();blockedPosts.clear();wiredCrossings.clear();scanWork.clear()
+  for(const t of [postTimer,wireTimer,scanTimer])if(t!==undefined)system.clearRun(t)
+  postTimer=wireTimer=scanTimer=undefined
+  machineCount=0;machineView=[]
+  for(const r of roads)r.stop()
+  gateManager?.halt();gateManager=undefined
  pendingPanel=undefined
- for(const c of live)if(c.demand)clearWalk(c)
+ for(const c of live){clearBoxSeconds(c);if(c.demand)clearWalk(c)}
   scannedView=-1
  boundary.clear();retries.clear();holds.clear();clockTick=lastHalf=-1
   extras.clear()
@@ -2364,15 +3114,35 @@ world.afterEvents.playerSpawn.subscribe(start)
 function detach(c,p,broken=false){
   const i=c.list.findIndex(e=>contains(e,p))
   if(i<0)return
-  const [e]=c.list.splice(i,1)
+  const list=c.list.slice(),[e]=list.splice(i,1)
   if(broken&&e.len){
    const k=axis(e),left=p[k]-e[k],right=e.len-left-1
-   if(left)c.list.push({...e,len:left})
-   if(right)c.list.push({...e,[k]:p[k]+1,len:right})
-  }else{e.last=-1;paint(c.d,e,0)}
-  save(c)
+   if(left)list.push({...e,len:left})
+   if(right)list.push({...e,[k]:p[k]+1,len:right})
+  }
+  save(c,{list})
+  if(!broken||!e.len){e.last=-1;paint(c.d,e,0)}
 }
-world.afterEvents.playerBreakBlock.subscribe(({block:b,brokenBlockPermutation:old})=>{
+world.afterEvents.playerBreakBlock.subscribe(({block:b,brokenBlockPermutation:old,player})=>{
+ if(screens.size&&viewers.some(v=>v.rtx&&v.d===b.dimension.id&&dist(v.p,b.location)<130**2))occlusionDirty=true
+  if(machineCount){
+   const {x,y,z}=b.location
+   gateManager?.obstacle(b)
+   if(old.type.id===movingType||blockedPosts.size){
+    const point=x+' '+y+' '+z
+    for(const e of blockedPosts)if(e.dimension.id===b.dimension.id&&e.obstacle===point)schedulePost(e)
+    if(old.type.id===movingType){
+     for(let i=(x>>7)-1;i<=(x>>7)+1;i++)for(let j=(z>>7)-1;j<=(z>>7)+1;j++){
+      const machines=cells.get(cell(b.dimension,i,j))?.machines
+      if(machines)for(const e of machines)if(e.data?.parts?.some(([a,h,c])=>e.pos.x+a===x&&e.pos.y+h===y&&e.pos.z+c===z)){
+       e.audit=0;schedulePost(e)
+      }
+     }
+    }
+   }
+  }
+  if(old.type.id==='bct:gate'){gateManager?.broken(b);return}
+  if(old.type.id===postType){posts.get(postKey(b.dimension,b.location))?.remove(false);return}
   if(old.type.id===kinds[16])columnPair(b.dimension,b.location,null)
   if(old.type.id==='lds:ped_base'){
    columnPair(b.dimension,b.location,null)
@@ -2385,23 +3155,32 @@ world.afterEvents.playerBreakBlock.subscribe(({block:b,brokenBlockPermutation:ol
   const id=key(b.dimension,b.location),c=boxes.get(id)
   if(c && cabinetTypes.includes(old.type.id)){
     wake(c)
+    try{
+     const id=toolboxKey(c.id)
+     persistAll([c],true,c.solar?undefined:{id,raw:undefined})
+    }catch(err){
+     player?.sendMessage('控制箱记录删除失败，请在原位置补放同型号控制箱并核对。'+String(err))
+     return
+    }
     for(const e of c.list){paint(c.d,e,0)}
     boxes.delete(id);sleep(c)
     const bucket=cells.get(c.cell)
     bucket.delete(c)
-    if(!bucket.size)cells.delete(c.cell)
-    persist(c,true)
-    if(!c.solar){world.setDynamicProperty(toolboxKey(c.id),undefined);notifyBoards(c.id)}
+    if(!bucket.size&&!bucket.machines?.size)cells.delete(c.cell)
+    if(!c.solar)notifyBoards(c.id)
   }else if(kinds.includes(old.type.id)){
-    world.setDynamicProperty(displayKey(b.dimension,b.location),undefined)
-    world.setDynamicProperty(pending(b.dimension,b.location),undefined)
-    world.setDynamicProperty(preference(b.dimension,b.location),undefined)
+    writeName(world,displayKey(b.dimension,b.location),undefined)
+    writeName(world,pending(b.dimension,b.location),undefined)
+    writeName(world,preference(b.dimension,b.location),undefined)
     nearby(b.dimension,b.location,72)
     const owner=ownerAt(b.dimension,b.location)
     if(owner)detach(owner,b.location,true)
   }
 })
 world.afterEvents.playerLeave.subscribe(e=>{
+ gateManager?.leave(e.playerId)
+ railClicks.delete(e.playerId);railUndo.delete(e.playerId)
+ selectingSource.delete(e.playerId)
   panelCopies.delete(e.playerId);timingCopies.delete(e.playerId);waveStarts.delete(e.playerId)
   binding.delete(e.playerId);openForms.delete(e.playerId);clicks.delete(e.playerId)
   system.run(()=>{if(!world.getAllPlayers().length)halt()})
@@ -2423,6 +3202,7 @@ const preference=(d,p)=>'local:'+key(d,p)
 const clicks=new Map(),openForms=new Set()
 const directions=['north','west','south','east']
 const normals=[[0,-1],[-1,0],[0,1],[1,0]]
+const slopedNormals=slopedFaces(normals)
 const labels=['南北 · 主灯','南北 · 左转','南北 · 右转','南北 · 行人','东西 · 主灯','东西 · 左转','东西 · 右转','东西 · 行人'].map(s=>s.replace('主灯','直行'))
 function dropdown(f,label,options,selected,visible){
  const v=new ObservableNumber(Math.max(0,selected),{clientWritable:true})
@@ -2444,7 +3224,12 @@ function controllerAt(b){
  if(!boxes.has(id)){
   const solar=b.typeId===solarId,pattern=solar?DEFAULT:windowPreset(),plan=sharedPlan(pattern)
   const offset=solar?(plan.total-Math.floor(half()/2)%plan.total)%plan.total:0
-  register({d,p,solar,large:b.typeId===cabinetTypes[1],mode:0,pattern,plan,extended:true,offset,list:[]})
+  const fresh={d,p,solar,large:b.typeId===cabinetTypes[1],mode:0,pattern,plan,extended:true,offset,list:[]}
+  persist(fresh)
+  register(fresh)
+  cells.get(fresh.cell).add(section(d,p))
+  fresh.dirty=true
+  render(fresh,half())
  }
  const c=boxes.get(id)
  wake(c)
@@ -2578,7 +3363,7 @@ function autoLink(b,p,face){
   return
  }
  if(!options.length){
-  world.setDynamicProperty(pending(d,pos),kind)
+  writeName(world,pending(d,pos),kind)
   p.sendMessage('在附近放一个控制箱，这盏灯就会自动连接。')
   return
  }
@@ -2597,12 +3382,296 @@ function collect(c,p){
   let b
   try{b=c.d.getBlock(pos)}catch{continue}
   if(!b)continue
-  if(b.typeId!==kinds[world.getDynamicProperty(id)]){world.setDynamicProperty(id,undefined);continue}
+  if(b.typeId!==kinds[world.getDynamicProperty(id)]){writeName(world,id,undefined);continue}
   try{autoLink(b,p,Math.max(0,directions.indexOf(b.permutation.getState('minecraft:cardinal_direction'))))}
   catch(err){p.sendMessage(String(err))}
  }
 }
+// Change only a complete sign + signal, optionally on its two vertical supports.
+function railAlignedHead(base,head){
+ if(base?.typeId!=='lds:rail_base'||head?.typeId!=='lds:rail_signal')return
+ const state='minecraft:cardinal_direction',dir=base.permutation.getState(state)
+ if(!['north','east','south','west'].includes(dir))return
+ const perm=head.permutation
+ if(perm.getState(state)!==dir)return perm.withState(state,dir)
+}
+function repairRailSupport(b,p){
+ if(!p.isValid||!b.isValid||!p.hasTag('ldsignal.edit')||p.dimension.id!==b.dimension.id||dist(p.location,b.location)>100)return
+ const {x,y,z}=b.location,d=b.dimension
+ const at=n=>{
+  if(n<(d.heightRange?.min??-64)||n>=(d.heightRange?.max??320))return
+  const part=d.getBlock({x,y:n,z})
+  if(!part)throw Error('区块未加载')
+  return part
+ }
+ const sign='lds:rail_base',signal='lds:rail_signal',pole='lds:pole'
+ const invalid=()=>p.sendMessage('请检查告知牌、上方信号机和下方两节支撑是否完整。')
+ let base
+ if(b.typeId===sign)base=b
+ else if(b.typeId===signal)base=at(y-1)
+ else if(b.typeId===pole){
+  const above=at(y+1)
+  base=above?.typeId===pole?at(y+2):above
+  if(base?.typeId!==sign)return
+ }else return
+ if(base?.typeId!==sign)return invalid()
+ const h=base.location.y,head=at(h+1),lower=at(h-1)
+ if(head?.typeId!==signal)return invalid()
+ const aligned=railAlignedHead(base,head)
+ if(lower?.typeId!==pole){
+  if(lower?.isAir&&at(h-2)?.typeId===pole)return invalid()
+  if(aligned){head.setPermutation(aligned);railNotice(p,'已校正灯头朝向')}
+  return
+ }
+ const foot=at(h-2)
+ if(foot?.typeId!==pole||h-3<(d.heightRange?.min??-64)||at(h-3)?.typeId===pole)return invalid()
+ const dir=base.permutation.getState('minecraft:cardinal_direction')
+ if(!['north','east','south','west'].includes(dir))return invalid()
+ if([lower,foot].some(t=>t.permutation.getState('lds:diagonal')!==false))return invalid()
+ const parts=[lower,foot].filter(t=>t.permutation.getState('lds:striped')===false)
+ if(aligned)parts.push(head)
+ const before=parts.map(t=>t.permutation)
+ let done=0
+ try{
+  for(const t of parts){t.setPermutation(t===head?aligned:before[done].withState('lds:striped',true));done++}
+ }catch(err){
+  while(done){done--;parts[done].setPermutation(before[done])}
+  throw err
+ }
+ if(done)railNotice(p,aligned?'已校正灯头朝向并检查黑黄支撑':'已修复黑黄支撑')
+}
+// The help preference belongs to the editor, never the pole or its permutation.
+const railHintKey='lds:rail_help',railClicks=new Map(),railUndo=new Map()
+const railTips='点告知牌修复黑黄支撑 · 点灯头切灯\n潜行空手点矮杆告知牌升高 · 潜行点灯头看帮助'
+function railNotice(p,msg){
+ if(p.getDynamicProperty?.(railHintKey)==='off')return
+ if(p.onScreenDisplay)p.onScreenDisplay.setActionBar(msg)
+ else p.sendMessage(msg)
+}
+function railWelcome(p){
+ if(!p.hasTag('ldsignal.edit')||p.getDynamicProperty?.(railHintKey)!==undefined)return
+ railNotice(p,railTips)
+ p.setDynamicProperty?.(railHintKey,'seen')
+}
+function railAccess(p,b,id,requireEditor=true){
+ return p.isValid&&b.isValid&&b.typeId===id&&(!requireEditor||p.hasTag('ldsignal.edit'))&&
+  p.dimension.id===b.dimension.id&&dist(p.location,b.location)<=100
+}
+function undoRaise(p,head,job){
+ if(!p.isValid)return
+ if(job.until<system.currentTick){
+  if(railUndo.get(p.id)===job)railUndo.delete(p.id)
+  return p.sendMessage('撤销已超时，灯杆未改动。升杆后请在 30 秒内撤销。')
+ }
+ if(railUndo.get(p.id)!==job)return p.sendMessage('撤销记录已更新，灯杆未改动。')
+ if(!railAccess(p,head,'lds:rail_signal'))return p.sendMessage('无法撤销，请检查权限、距离和原灯头。')
+ railUndo.delete(p.id)
+ const {x,y,z}=head.location,d=head.dimension
+ const parts=[-3,-2,-1,0].map(n=>d.getBlock({x,y:y+n,z}))
+ if(key(d,head.location)!==job.key||parts.some((part,i)=>!part||!part.permutation.matches(job.types[i],job.states[i])))
+  return p.sendMessage('灯杆已调整，已取消撤销。')
+ const before=parts.map(b=>b.permutation)
+ try{
+  parts[0].setPermutation(before[2])
+  parts[1].setPermutation(before[3])
+  parts[2].setType('minecraft:air')
+  parts[3].setType('minecraft:air')
+  moveRailLinks(head,parts[1])
+ }catch(err){
+  parts.forEach((b,i)=>b.setPermutation(before[i]))
+  throw err
+ }
+ p.sendMessage('已恢复矮杆，保留当前灯色和联动。')
+}
+function railHelp(p,b){
+ const f=new CustomForm(p,'北辰交通 · '+('铁路道口 · 操作帮助'))
+ f.label('空手点告知牌或用刷子修复黑黄支撑。\n空手点灯头切换月白与双红。')
+ f.label('潜行放置告知牌可分件搭建。潜行空手点矮杆告知牌升高，上方需留空。\n在机箱选连接控制源，再空手点灯头。潜行空手点灯头或告知牌可取消选择。')
+ const job=railUndo.get(p.id)
+ if(job&&job.until>=system.currentTick&&job.key===key(b.dimension,b.location)){
+  f.button('撤销刚才的升杆',()=>{f.close();undoRaise(p,b,job)})
+ }
+ const muted=p.getDynamicProperty?.(railHintKey)==='off'
+ f.button(muted?'恢复操作提示':'关闭操作提示',()=>{
+  f.close()
+  if(!railAccess(p,b,'lds:rail_signal'))return
+  p.setDynamicProperty?.(railHintKey,muted?'seen':'off')
+  if(muted)railNotice(p,railTips)
+  else p.sendMessage('个人提示已关闭。潜行空手点灯头可恢复。')
+ })
+ f.button('返回',()=>f.close())
+ return f.show()
+}
+function railInteraction(e,b,p,held){
+ const id=b.typeId,sign=id==='lds:rail_base',head=id==='lds:rail_signal'
+ if(!(sign||head||id==='lds:pole'&&held==='minecraft:brush')||held&&held!=='minecraft:brush')return false
+ const sneak=p.isSneaking,editor=p.hasTag('ldsignal.edit')
+ if(!editor&&!(head&&!held&&!sneak))return false
+ if(id==='lds:pole'&&!railSupport(b))return false
+ e.cancel=true
+ if(e.isFirstEvent===false||railClicks.get(p.id)===system.currentTick)return true
+ railClicks.set(p.id,system.currentTick)
+ const job=selectingSource.get(p.id)
+ if(job){
+  if(editor&&!held&&!sneak&&job.until>=system.currentTick){
+   if(head&&!job.output)return pairCrossing(p,b,true)
+   system.run(()=>{
+    if(p.isValid&&selectingSource.get(p.id)===job)p.sendMessage((job.output?'请点原版拉杆选择输出':'请点上方灯头继续绑定')+'，潜行空手点告知牌可取消。')
+   })
+   return true
+  }
+  selectingSource.delete(p.id)
+  system.run(()=>{if(p.isValid)p.sendMessage(job.until<system.currentTick?'选择已超时，灯杆未改动。':'已取消选择，原联动和灯杆不变。')})
+  return true
+ }
+ if(held||sign&&!sneak)return railRepairClick(e,b,p,held)
+ system.run(async()=>{
+  if(!railAccess(p,b,id,editor))return
+  try{
+   if(sign){
+    const {x,y,z}=b.location,d=b.dimension
+    const short=y+1<(d.heightRange?.max??320)&&d.getBlock({x,y:y+1,z})?.typeId==='lds:rail_signal'
+    const parts=raiseRail(b,p,true)
+    if(!parts)return
+    if(short){
+     const states=parts.map(part=>part.permutation.getAllStates())
+     delete states[3]['lds:aspect'] // alternating red is not an edit
+     railUndo.set(p.id,{key:key(d,parts[3].location),types:parts.map(part=>part.typeId),states,until:system.currentTick+600})
+     railNotice(p,'已升高 · 30 秒内潜行空手点灯头可撤销')
+    }else railWelcome(p)
+   }else if(sneak)await railHelp(p,b)
+   else{
+    const perm=b.permutation,open=!!perm.getState('lds:aspect')
+    b.setPermutation(perm.withState('lds:aspect',open?0:1))
+    relayCrossing(b.dimension,b.location,railSource(b),open)
+   }
+  }catch(err){if(p.isValid)p.sendMessage('道口操作未完成，请检查灯杆。'+String(err))}
+ })
+ return true
+}
+
+
+function railSupport(b){
+ if(b.typeId==='lds:pole'){
+  // Leave ordinary roadside posts available to other brush handlers.
+  const {x,y,z}=b.location,d=b.dimension
+  try{
+   const upper=d.getBlock({x,y:y+1,z})?.typeId
+   if(upper!=='lds:rail_base'&&(upper!=='lds:pole'||d.getBlock({x,y:y+2,z})?.typeId!=='lds:rail_base'))return false
+  }catch{return false}
+ }
+ return true
+}
+function railRepairClick(e,b,p,held){
+ const brush=held==='minecraft:brush'
+ if(!(brush&&['lds:rail_base','lds:rail_signal','lds:pole'].includes(b.typeId)||
+      !held&&!p.isSneaking&&b.typeId==='lds:rail_base'))return false
+ if(!p.hasTag('ldsignal.edit'))return false
+ if(!railSupport(b))return false
+ e.cancel=true
+ if(e.isFirstEvent!==false){
+  const id=b.typeId
+  system.run(()=>{
+   try{if(b.isValid&&b.typeId===id)repairRailSupport(b,p)}
+   catch(err){if(p.isValid)p.sendMessage('修复未完成，请检查灯杆和区块。')}
+  })
+ }
+ return true
+}
+// Assemble the full-height crossing using the existing pole, sign and head.
+function raiseRail(base,p,upgrade){
+ const d=base.dimension,{x,y,z}=base.location
+ const at=dy=>d.getBlock({x,y:y+dy,z})
+ if(base.typeId!=='lds:rail_base')return
+ const min=d.heightRange?.min??-64
+ if(y>min&&at(-1)?.typeId==='lds:pole'){
+  if(upgrade)p.sendMessage(y-2>=min&&at(-2)?.typeId==='lds:pole'&&y+1<(d.heightRange?.max??320)&&at(1)?.typeId==='lds:rail_signal'?'已是高杆。':'支撑或灯头不完整，请先修复。')
+  return
+ }
+ if(y-2>=min&&at(-1)?.isAir&&at(-2)?.typeId==='lds:pole')return p.sendMessage('支撑不完整，请先修复。')
+ if(y+3>=d.heightRange?.max)return p.sendMessage('上方空间不足。')
+ const head=at(1),sign=at(2),top=at(3)
+ const existing=head?.typeId==='lds:rail_signal'
+ if(!head||!sign?.isAir||!top?.isAir||!head.isAir&&!(upgrade&&existing))
+  return p.sendMessage('请清空灯杆上方三格，再潜行空手点击告知牌。')
+ const old=base.permutation,dir=old.getState('minecraft:cardinal_direction')
+ const prev=existing?head.permutation:undefined
+ const parts=[base,head,sign,top],before=parts.map(b=>b.permutation)
+ try{
+  if(existing)top.setPermutation(railAlignedHead(base,head)??prev)
+  else{
+   top.setType('lds:rail_signal')
+   top.setPermutation(top.permutation.withState('minecraft:cardinal_direction',dir))
+  }
+  sign.setPermutation(old)
+  head.setType('lds:pole')
+  base.setType('lds:pole')
+  {
+   for(const part of [base,head,sign,top])part.setPermutation(part.permutation.withState('lds:striped',true))
+  }
+  if(existing)moveRailLinks(head,top)
+ }catch(err){
+  parts.forEach((b,i)=>b.setPermutation(before[i]))
+  throw err
+ }
+ return parts
+}
+function moveRailLinks(head,top){
+  const d=head.dimension,oldKey=railSource(head)
+  const linked=[]
+  try{
+   for(const e of nearPosts(d,head.location)){
+    if(e.getDynamicProperty(crossLink)!==oldKey)continue
+    linked.push(e)
+    e.setDynamicProperty(crossLink,railSource(top))
+   }
+  }catch(err){
+   for(const e of linked)e.setDynamicProperty(crossLink,oldKey)
+   throw err
+  }
+}
+const crossingTools=['lds:place_boom','lds:place_scan','lds:place_fence','lds:place_parking']
+function placeCrossing(p,b,index){
+ if(!p.isValid||!b.isValid||p.dimension.id!==b.dimension.id||dist(p.location,b.location)>100)return
+ if(!p.hasTag('ldsignal.edit'))return p.sendMessage('北辰交通 · 放置设备需要 ldsignal.edit 标签。')
+ const d=b.dimension,{x,y,z}=b.location,location={x:x+.5,y:y+1,z:z+.5}
+ if(!d.getBlock(location)?.isAir||!d.getBlock({...location,y:y+2})?.isAir)return p.sendMessage('机箱上方需要两格空间。')
+ const pos={x,y:y+1,z}
+ const face=((Math.round(-p.getRotation().y/45)%8)+8)%8
+ const block=d.getBlock(pos)
+ if(!block?.isAir)return
+ const stale=posts.get(postKey(d,pos))
+ if(stale){
+  stale.remove(false)
+  if(posts.has(stale.id))return p.sendMessage('旧设备尚未拆完，请加载整段后重试。')
+ }
+ block.setType(postType)
+ try{
+  const device=createPost(d,pos,{[crossMode]:index*2,face})
+  device.apply()
+  device.save()
+ }catch(err){block.setType('minecraft:air');const e=posts.get(postKey(d,pos));if(e)forgetPost(e);throw err}
+}
 world.afterEvents.playerPlaceBlock.subscribe(({block:b,player:p})=>{
+ if(screens.size&&viewers.some(v=>v.rtx&&v.d===b.dimension.id&&dist(v.p,b.location)<130**2))occlusionDirty=true
+ if(b.typeId!==vmType&&vmCells.size){
+  const board=vmAt(b.dimension,b.location)
+  if(board)vmRemove(board,b.location)
+ }
+ if(b.typeId==='lds:rail_base'&&!p.isSneaking&&p.hasTag('ldsignal.edit')){
+  if(raiseRail(b,p,false))railWelcome(p)
+  return
+ }
+ if(b.typeId==='lds:rail_signal'){
+  const {x,y,z}=b.location
+  if(y>(b.dimension.heightRange?.min??-64)){
+   const base=b.dimension.getBlock({x,y:y-1,z})
+   const aligned=railAlignedHead(base,b)
+   if(aligned)b.setPermutation(aligned)
+   if(base?.typeId==='lds:rail_base'&&p.hasTag('ldsignal.edit'))railWelcome(p)
+  }
+  return
+ }
  if((b.typeId==='lds:ped_base'||b.typeId===kinds[16])&&b.location.y>(b.dimension.heightRange?.min??-64)){
   const {x,y,z}=b.location
   const below=b.dimension.getBlock({x,y:y-1,z})
@@ -2617,7 +3686,8 @@ world.afterEvents.playerPlaceBlock.subscribe(({block:b,player:p})=>{
  if(b.typeId===vmType){if(vmCells.size)vmExtend(b);return}
  if(b.typeId===fillId){setFill(b,0);return}
  if(cabinetTypes.includes(b.typeId)){
-  const c=controllerAt(b)
+  let c
+  try{c=controllerAt(b)}catch(err){p?.sendMessage(String(err));return}
   if(c.solar){p.sendMessage('太阳能信号灯已启动，右键底座调整配时。');return}
   try{collect(c,p)}catch(err){p.sendMessage(String(err))}
   if(!c.list.length)p.sendMessage('控制箱已启动。在 '+radius(c)+' 格内装灯即可。')
@@ -2667,17 +3737,17 @@ function link(d,pos,kind,target,settings){
    if(target.list.length>=capacity)throw Error('目标箱已满，最多 '+capacity+' 台或段')
    target.list.push(entry)
   }
-  // Commit the destination before clearing the source. Revert both on storage failure.
-  for(const c of touched.slice().reverse())persist(c)
+  // Coalesce same-section transfers before testing capacity.
+  persistAll(touched.slice().reverse())
  }catch(err){
-  for(const [c,list] of snapshots){c.list=list;persist(c)}
+  for(const [c,list] of snapshots)c.list=list
   throw err
  }
  clearText(prev)
  for(const c of touched){c.dirty=true;render(c,half())}
- world.setDynamicProperty(pending(d,pos),undefined)
+ writeName(world,pending(d,pos),undefined)
  if(!target&&(!run||prev))paint(d,{...prev,...pos,kind,last:-1},0)
- world.setDynamicProperty(preference(d,pos),!target&&!settings.show?false:undefined)
+ writeName(world,preference(d,pos),!target&&!settings.show?false:undefined)
 }
 async function devicePanel(p,b,chosen=null,draft=null){
  const pos=b.location,d=b.dimension,kind=kinds.indexOf(b.typeId)
@@ -2690,7 +3760,7 @@ async function devicePanel(p,b,chosen=null,draft=null){
  const face=Math.max(0,directions.indexOf(b.permutation.getState('minecraft:cardinal_direction')))
  const target=desired||options[0]
  const initialShow=draft?.show??item?.show??(world.getDynamicProperty(preference(d,pos))!==false)
- const f=new CustomForm(p,titles[kind]+(kind===6?'器':kind>=9?'':'灯'))
+ const f=new CustomForm(p,'北辰交通 · '+(titles[kind]+(kind===6?'器':kind>=9?'':'灯')))
  f.label(source?'已连接 · '+labels[item.group]+' · '+modes[source.mode]+(source.mode===3?'，请右键控制箱启动':''):target?'选择控制箱后点「连接并保存」。':'未连接。请在附近放置控制箱。')
  if(!p.hasTag('ldsignal.edit')){
   f.label('仅供查看，请联系路口管理员。')
@@ -2809,13 +3879,13 @@ async function devicePanel(p,b,chosen=null,draft=null){
   const previous=world.getDynamicProperty(displayKey(d,pos))
   const face=directions.indexOf(block.permutation.getState('minecraft:cardinal_direction'))
   try{
-   world.setDynamicProperty(displayKey(d,pos),kind===16?JSON.stringify({single:data.single,captions:data.captions,scroll:data.scroll,speed:data.speed}):
+   writeName(world,displayKey(d,pos),kind===16?JSON.stringify({single:data.single,captions:data.captions,scroll:data.scroll,speed:data.speed}):
     kind===6&&data.timerFilter?JSON.stringify({timerFilter:data.timerFilter,single:data.single}):kind===9?JSON.stringify({captions:data.captions,motion:data.motion.some(m=>m[0])?data.motion:undefined}):data.single?'{"single":true}':undefined)
    if(angle)setHeadAngle(block,kind,data.angle)
    else if(kind<12||kind===16)orient(block,data.direction)
    link(d,pos,kind,next,data)
   }catch(err){
-   world.setDynamicProperty(displayKey(d,pos),previous)
+   writeName(world,displayKey(d,pos),previous)
    if(angle)setHeadAngle(block,kind,initialAngle)
    else if(face>=0)orient(block,face)
    throw err
@@ -2933,7 +4003,7 @@ function explicitReview(plan,pattern){
  return plan.rows.some(r=>r.pair)||pattern===teeTiming||!!b&&pattern===standard(a.green,b.green)
 }
 function commitTiming(c,s,m,extra={}){
- const previous=settingsOf(c,m),before=c.plan
+ const previous=settingsOf(c,m)
  const next={...m,...extra,shape:s.shape}
  if(s.pattern!==previous.pattern||s.offset!==previous.offset||s.extended!==previous.extended||s.shape!==previous.shape){
   next.history=[previous,...(m.history||[])].slice(0,3)
@@ -2947,15 +4017,10 @@ function commitTiming(c,s,m,extra={}){
   if(error)throw Error(error)
   if(s.offset)throw Error('感应过街不能设置周期偏移。')
  }
- const assign=(state,plan)=>Object.assign(c,{pattern:state.pattern,offset:state.offset,mode:state.mode,extended:state.extended,plan})
- const key=toolboxKey(c.id),raw=world.getDynamicProperty(key)
- world.setDynamicProperty(key,JSON.stringify(next))
- try{
-  assign(s,plan)
-  persist(c)
- }catch(err){
-  assign(previous,before);world.setDynamicProperty(key,raw);throw err
- }
+ const id=toolboxKey(c.id)
+ const state={pattern:s.pattern,offset:s.offset,mode:s.mode,extended:s.extended,plan}
+ persistAll([{...c,...state}],false,{id,raw:JSON.stringify(next)})
+ Object.assign(c,state,{paged:true})
  c.dirty=true
  render(c,half())
  if(next.uid&&(m.notice!==next.notice||extra.wave))notifyBoards(c.id)
@@ -3231,8 +4296,17 @@ function previewTiming(p,c,s,reason='',extra={},back){
  f.label('仅检查本箱记录与灯面方向。特殊车道和未接入的设备需现场核对。')
  const unsafe=risks.length&&!explicitReview(plan,s.pattern)
  if(unsafe)f.label('§c检测到放行冲突，请修改后再应用。')
- if(!blocked&&!unsafe)button(risks.length?'确认冲突提示并应用':'确认应用',()=>{
-  commitTiming(c,s,m,extra)
+ let full=false
+ try{
+  const [page]=prepareSections([{...c,pattern:s.pattern,mode:s.mode,offset:s.offset,extended:s.extended}])
+  if(page.bytes>sectionLimit*.9)f.label('区段预计占用 '+page.bytes+' / '+sectionLimit+' 字节。')
+ }catch(err){
+  full=true
+  f.label('§c'+String(err)+' 草稿保留在本页。')
+  button('重新检查容量',()=>nextForm(p,()=>previewTiming(p,c,s,reason,extra,back)))
+ }
+ if(!full&&!blocked&&!unsafe)button(risks.length?'确认冲突提示并应用':'确认应用',()=>{
+  try{commitTiming(c,s,m,extra)}catch(err){throw Error(String(err)+' 草稿仍在本页，可返回修改或重试。')}
   p.sendMessage('已应用 · '+modes[s.mode]+' · '+planName(plan))
  })
  if(back)button('返回修改',()=>nextForm(p,back))
@@ -3255,7 +4329,7 @@ function timingTools(p,c){
   if(Array.from(name()).length>32||/[§\x00-\x1f]/.test(name()))throw Error('路口名最多 32 字。')
   const meta={...m,name:name(),shape:shape()}
   if(shape()!==current.shape)meta.history=[current,...(m.history||[])].slice(0,3)
-  world.setDynamicProperty(toolboxKey(c.id),JSON.stringify(meta))
+  writeName(world,toolboxKey(c.id),JSON.stringify(meta))
   p.sendMessage('已保存路口信息，配时未改动。')
  })
  button('复制当前配时',()=>{
@@ -3280,7 +4354,7 @@ function storeTemplate(p,c,s){
   if(list.some(t=>t.name===name()))throw Error('已有同名模板，请换一个名字。')
   if(list.length>=24)throw Error('最多 24 个模板，请先删除不用的模板。')
   list.push({name:name(),pattern:s.pattern,shape:s.shape,extended:s.extended})
-  world.setDynamicProperty(templateKey,JSON.stringify(list))
+  writeName(world,templateKey,JSON.stringify(list))
   p.sendMessage('已保存模板 · '+name())
  })
  return f.show()
@@ -3314,7 +4388,7 @@ function orderTemplates(p,c){
  orderEditor(f,'常用模板',{open:true,read:()=>list.slice(),write:rows=>list.splice(0,list.length,...rows),describe:t=>t.name})
  button('保存模板顺序',()=>{
   if(raw!==world.getDynamicProperty(templateKey))throw Error('模板已变更，请重新打开。')
-  world.setDynamicProperty(templateKey,JSON.stringify(list))
+  writeName(world,templateKey,JSON.stringify(list))
   nextForm(p,()=>templatesPanel(p,c))
  })
  button('取消',()=>nextForm(p,()=>templatesPanel(p,c)))
@@ -3328,7 +4402,7 @@ function deleteTemplate(p,c){
  button('确认删除所选模板',()=>{
   if(JSON.stringify(list)!==world.getDynamicProperty(templateKey))throw Error('模板已变更，请重新打开。')
   list.splice(pick(),1)
-  world.setDynamicProperty(templateKey,list.length?JSON.stringify(list):undefined)
+  writeName(world,templateKey,list.length?JSON.stringify(list):undefined)
  })
  return f.show()
 }
@@ -3385,7 +4459,7 @@ function noticePanel(p,c){
   }
   const override=pick()?pick()+3:0
   const meta={...m,uid:m.uid||String(Date.now())+'-'+p.id,override,notice:override||c.mode,messages}
-  world.setDynamicProperty(toolboxKey(c.id),JSON.stringify(meta))
+  writeName(world,toolboxKey(c.id),JSON.stringify(meta))
   if(meta.notice!==m.notice||JSON.stringify(m.messages)!==JSON.stringify(messages))notifyBoards(c.id)
   return meta
  }
@@ -3403,7 +4477,7 @@ function boardRef(c){
  if(!m.uid){
   m.uid=String(Date.now())+'-'+Math.random()
   m.notice=m.override||c.mode
-  world.setDynamicProperty(toolboxKey(c.id),JSON.stringify(m))
+  writeName(world,toolboxKey(c.id),JSON.stringify(m))
  }
  return {id:c.id,uid:m.uid}
 }
@@ -3429,7 +4503,7 @@ function linkNotice(p,b,sel){
  if(old&&old.id!==r.id)throw Error('请重新选择整屏。')
  if(sel.dimension!==b.dimension.id)throw Error('请选择同一维度的情报板。')
  const original=world.getDynamicProperty(r.id)
- const f=new CustomForm(p,'绑定情报板')
+ const f=new CustomForm(p,'北辰交通 · '+('绑定情报板'))
  f.label('普通运行时保留原字幕和滚动。启用通知后临时显示预设内容。'+(old&&readTool(old.id).follow?'本次会更换联动控制箱。':''))
  f.button('确认联动',()=>{
   try{
@@ -3449,7 +4523,8 @@ function linkNotice(p,b,sel){
 async function panel(p,c,advanced=false,draft=null){
  if(!validBox(c)||!p.hasTag('ldsignal.edit'))return
  const meta=c.solar?{}:toolMeta(c)
- const f=new CustomForm(p,c.solar?'太阳能四向信号灯':meta.name||cabinetName(c)+' · '+radius(c)+' 格')
+ const f=new CustomForm(p,c.solar?'北辰交通 · '+'太阳能四向信号灯':meta.name||'北辰交通 · '+cabinetName(c)+' · '+radius(c)+' 格')
+ if(!c.solar)for(const status of cabinetClosures(c))f.label('入口管制 · '+status)
  const original=c.solar?JSON.stringify([c.mode,c.pattern,c.offset]):stamp(c)
  const current=draft??settingsOf(c,meta)
  const review=s=>nextForm(p,()=>previewTiming(p,c,s,'',{},()=>panel(p,c,advanced,s)))
@@ -3519,9 +4594,8 @@ async function panel(p,c,advanced=false,draft=null){
    const s=readSimple()
    if(!c.solar)return submit(s)
    const {pattern}=s,plan=sharedPlan(pattern)
-   if(c.solar&&pattern!==c.pattern)c.offset=(plan.total-Math.floor(half()/2)%plan.total)%plan.total
-   Object.assign(c,{mode:mode(),pattern,plan})
-   save(c)
+   const offset=pattern!==c.pattern?(plan.total-Math.floor(half()/2)%plan.total)%plan.total:c.offset
+   save(c,{mode:mode(),pattern,plan,offset})
    p.sendMessage('已保存 · '+modes[c.mode]+(c.solar?' · 独立运行':' · '+c.list.length+'/'+deviceLimit(c)+' 台'))
   })
   button('开始采样 200 tick',()=>sampleBox(p,c))
@@ -3561,14 +4635,12 @@ async function panel(p,c,advanced=false,draft=null){
    if(!items.length)throw Error('未找到该杆号')
    if(s.group%4!==3&&items.some(e=>e.kind===16))throw Error('立柱式行人灯只能绑定行人通道')
    if(s.group%4===3&&items.some(e=>e.kind===11))throw Error('电车灯不能绑定行人通道')
-   for(const e of items)e.group=s.group
-   save(c);p.sendMessage('已同步 '+items.length+' 台设备到 '+labels[s.group])
+   saveItems(c,items,{group:s.group});p.sendMessage('已同步 '+items.length+' 台设备到 '+labels[s.group])
  })
  button('整杆应用读秒开关',()=>{
    const items=c.list.filter(e=>e.pole===Number(pole())&&hasDigits(e.kind))
    if(!items.length)throw Error('未找到该杆的机动车灯具')
-   for(const e of items)e.show=show()
-   save(c);p.sendMessage('已更新 '+items.length+' 台设备的读秒设置。')
+   saveItems(c,items,{show:show()});p.sendMessage('已更新 '+items.length+' 台设备的读秒设置。')
  })
  button('解绑设备',()=>begin({id:c.id,group:-1}))
  if(compile(current.pattern).slots){
@@ -3590,7 +4662,7 @@ async function panel(p,c,advanced=false,draft=null){
   write:rows=>pattern.source.setData(rows.join(' / ')),describe:text=>text
  })
  const offset=field('周期偏移秒数 0–1979',current.offset)
- const extended=toggle('100–159 秒显示 A0–F9，关闭后等到 99 秒再显示',current.extended)
+ const extended=toggle('显示 100 秒及以上的倒计时（关闭后从 99 秒开始）',current.extended)
  function readAdvanced(mode){
   const seconds=Number(offset())
   if(!offset()||!Number.isInteger(seconds)||seconds<0||seconds>1979)throw Error('偏移范围 0–1979 秒')
@@ -3609,20 +4681,104 @@ async function panel(p,c,advanced=false,draft=null){
 world.beforeEvents.playerInteractWithBlock.subscribe(e=>{
  const p=e.player,b=e.block
  const held=e.itemStack?.typeId
+ if(held==='bct:remote'){
+  e.cancel=true
+  if(e.isFirstEvent!==false){
+   const bind=p.isSneaking,token={index:p.selectedSlotIndex,id:e.itemStack.getDynamicProperty(remoteGroup)}
+   system.run(async()=>{
+    if(!p.isValid)return
+    if(!p.hasTag('ldsignal.edit'))return p.sendMessage('需要 ldsignal.edit 权限。')
+    try{
+     const {item}=remoteInHand(p,token)
+     const group=roadIndex.get(token.id)
+     if(group&&item.getLore()[0]!==('管制组 #'+group.slot+' · '+group.state.name))writeRemote(p,token,group)
+     if(bind&&group)p.sendMessage(group.roadBind(b))
+     else if(group)await group.roadPanel(p,token)
+     else await roadMenuRemote(p,token)
+    }
+    catch(err){p.sendMessage(String(err.message??err))}
+   })
+  }
+  return
+ }
+ // Consume a stale selection before dispatching to any manual control.
+ // RAILREMOVE-01. A deliberate empty-hand crouch on a gate is management only.
+ if(!held&&p.isSneaking&&b.typeId==='lds:rail_gate'){
+  railGate.interact(e,false)
+  return
+ }
+ const selection=selectingSource.get(p.id)
+ // RAILINSTALL-01. Only a held rail tool can take this branch.
+ if(held==='lds:place_rail_gate'&&selection){
+  e.cancel=true
+  if(e.isFirstEvent===false)return
+  const expired=selection.until<system.currentTick,denied=!p.hasTag('ldsignal.edit')
+  const cancel=p.isSneaking
+  if(expired||denied||cancel)selectingSource.delete(p.id)
+  const reason=denied?'需要 ldsignal.edit 权限。':expired?'上次选源已超时，已退出。请再点地面放置。':
+   cancel?'已取消选源。请再点地面放置。':'铁路设备正在选源。持栏门工具潜行点地取消选源，再点地面放置。'
+  system.run(()=>{if(p.isValid)p.sendMessage('北辰交通 · 道口栏门 · '+reason)})
+  return
+ }
+ if(selection&&(!held||b.typeId===postType||b.typeId==='lds:rail_signal'||b.typeId==='bct:gate')&&
+    (selection.until<system.currentTick||!p.hasTag('ldsignal.edit'))){
+  const device=b.typeId===postType||b.typeId==='lds:rail_signal'||b.typeId==='lds:rail_base'||
+    b.typeId==='bct:gate'||b.typeId==='lds:rail_gate'||b.typeId===leverId||b.typeId==='minecraft:redstone_wire'||kinds.includes(b.typeId)||cabinetTypes.includes(b.typeId)
+  if(!device&&selection.warned)return
+  e.cancel=true
+  if(e.isFirstEvent!==false){
+   if(device||!p.hasTag('ldsignal.edit'))endSourceSelection(p,selection)
+   else if(!selection.warned){
+    selection.warned=true
+    system.run(()=>{if(p.isValid)p.sendMessage('选源已超时。下次点设备只退出选源，不会切灯或开闸。')})
+   }
+  }
+  return
+ }
+ // DOOR-01. Resolve an existing selection before dispatching any manual gate action.
+ if(!held&&selection&&b.typeId==='bct:gate'){
+  e.cancel=true
+  if(e.isFirstEvent!==false){
+   if(p.isSneaking)endSourceSelection(p,selection)
+   else pairCrossing(p,b,true)
+  }
+  return
+ }
+ if(!held&&gateManager?.selecting(p.id)&&gateManager.interact(e))return
+ if((held==="lds:place_rail_gate"||b.typeId==="lds:rail_gate")&&railGate.interact(e,selectingSource.has(p.id)))return
+ if((gateManager||held?.startsWith('bct:'))&&gateService().interact(e))return
+ const tool=crossingTools.indexOf(held)
+ if(tool>=0){
+  e.cancel=true
+  if(e.isFirstEvent!==false){
+   if(tool===2&&b.typeId===postType){
+    const post=posts.get(postKey(b.dimension,b.location)),change=p.isSneaking?-1:1
+    system.run(()=>{
+     if(post&&canEditCrossing(p,post)&&crossOf(post)===2)resizeFence(p,post,fenceCount(post)+change)
+    })
+   }else if(e.blockFace==='Up'||e.face==='Up')system.run(()=>placeCrossing(p,b,tool))
+   else system.run(()=>p.sendMessage('北辰交通 · 手持设备工具，点击地面顶面放置。'))
+  }
+  return
+ }
+ if(railInteraction(e,b,p,held))return
+ if(!held&&b.typeId===postType){
+  e.cancel=true
+  if(e.isFirstEvent===false)return
+  const post=posts.get(postKey(b.dimension,b.location))
+  if(post)usePost(p,post)
+  return
+ }
+ if(!held&&!p.isSneaking&&selection){
+  e.cancel=true
+  if(e.isFirstEvent!==false)pairCrossing(p,b,true)
+  return
+ }
  if(held===vmType)return
  if(['lds:led_arm','lds:led_pole','lds:pole','lds:arm_x','lds:box'].includes(held)&&(b.typeId==='lds:led_arm'||b.typeId==='lds:led_pole'))return
  // Let native face placement handle static roadside equipment on LED supports.
  if((b.typeId==='lds:led_pole'||b.typeId==='lds:led_arm')&&e.itemStack?.typeId?.startsWith('lds:its_'))return
  if(e.isFirstEvent!==false)rememberPlace(e)
- if(b.typeId==='lds:rail_signal'&&!p.isSneaking&&!e.itemStack){
-  e.cancel=true
-  if(e.isFirstEvent!==false)system.run(()=>{
-   if(!b.isValid||b.typeId!=='lds:rail_signal')return
-   const perm=b.permutation
-   b.setPermutation(perm.withState('lds:aspect',perm.getState('lds:aspect')?0:1))
-  })
-  return
- }
  const sneak=p.isSneaking
  const k=kinds.indexOf(b.typeId),support=rods.includes(b.typeId)
  if(!held&&p.hasTag('ldsignal.edit')&&((support&&(sneak||k<0))||(sneak&&modelHeads.includes(k)))){
@@ -3717,7 +4873,7 @@ const getRoad=id=>readTool(roadKey(id),{id,level:0,minutes:0,meters:0})
 function saveRoad(data){
  const r=roadData(data),key=roadKey(r.id),raw=JSON.stringify(r)
  if(world.getDynamicProperty(key)===raw)return
- world.setDynamicProperty(key,raw)
+ writeName(world,key,raw)
  for(const e of roadBoards.get(r.id)??[])guideQueue.add(e)
 }
 system.afterEvents?.scriptEventReceive?.subscribe(({id,message,sourceEntity:p})=>{
@@ -3727,7 +4883,7 @@ system.afterEvents?.scriptEventReceive?.subscribe(({id,message,sourceEntity:p})=
 const weatherKey=id=>'ldweather1:'+id.replace(/^minecraft:/,'')
 world.afterEvents.weatherChange?.subscribe(ev=>{
  const key=weatherKey(ev.dimension)
- world.setDynamicProperty(key,ev.newWeather)
+ writeName(world,key,ev.newWeather)
  for(const e of weatherBoards)if(weatherKey(e.d.id)===key)guideQueue.add(e)
 })
 function unwatchGuide(e){
@@ -4476,9 +5632,9 @@ const plateNames=["左转", "直行", "右转", "直行＋左转", "直行＋右
 
 const eightWayApproaches=['北','东北','东','东南','南','西南','西','西北']
 const eightWayTurns=['直行','左转','右转','行人']
-const eightWayKinds=[0,1,2,3,4,5,7,8,12,13]
+const eightWayKinds=[0,1,2,3,4,5,6,7,8,11,12,13,16]
 const eightWayPos=e=>[e.x,e.y,e.z,e.kind].join(',')
-function eightWayFrame(t,out){
+function eightWayFrame(t,out,longRed){
  // One approach per 30 seconds. Vehicle amber and clearance occupy the final five.
  const sec=Math.floor(t/2)%240,active=Math.floor(sec/30),local=sec%30
  for(let i=0;i<32;i++){
@@ -4490,6 +5646,7 @@ function eightWayFrame(t,out){
    if(left>0)n=left<=3&&t%2?321+left:159+left
    else if(g!==3&&left>-3)n=327+left
   }
+  if(longRed)longRed[i]=n===319&&wait>159?wait:0
   out[i]=n
  }
 }
@@ -4509,12 +5666,12 @@ function indexApproaches(c){
 function eightWayRender(c,t,partial){
  const out=c.eightWayFrames??=new Uint16Array(32)
  if(c.mode)out.fill(c.mode===2?319:c.mode===1&&!(t%2)?320:0)
- else eightWayFrame(t,out)
+ else eightWayFrame(t,out,c.longEight??=new Uint16Array(32))
  c.frames??=new Uint16Array(8)
  c.frames.fill(319)
  const sec=Math.floor(t/2)%30,active=c.approaches[Math.floor(t/60)%8]
  // Only animated pedestrians or blinking lenses need a half-second update.
- c.flash=!c.mode&&((sec<15&&active.some(e=>e.kind===5))||sec>=22&&sec<25)
+ c.flash=!c.mode&&((sec<15&&active.some(e=>e.kind===5||e.kind===16))||sec>=22&&sec<25)
  watchBoundary(c,t,out)
  for(const e of partial?active:c.list){
   if(e.kind===10||e.retry)continue
@@ -4525,10 +5682,7 @@ function eightWayRender(c,t,partial){
    continue
   }
   if(!eightWayKinds.includes(e.kind)){paint(c.d,e,0);continue}
-  const code=e.eightWayId>=0?out[e.eightWayId]:c.mode===3?0:319
-  const value=e.kind===5&&c.mode===1?0:visual(code,e.kind,e.show,t,e.single,e.group)
-  paint(c.d,e,value)
-  if(e.retry)c.retry=true
+  renderRoute(c,e,t)
  }
 }
 function eightWayMenu(p,b){
@@ -4542,7 +5696,7 @@ function eightWayMenu(p,b){
  const eightWay=m.eightWay??{on:false,routes:{}}
  function apply(){
   if(item&&(!c.list.includes(item)||b.dimension.getBlock(b.location)?.typeId!==kinds[item.kind]))throw Error('灯头已变化')
-  world.setDynamicProperty(toolboxKey(c.id),JSON.stringify({...m,eightWay}))
+  writeName(world,toolboxKey(c.id),JSON.stringify({...m,eightWay}))
   c.eightWay=eightWay
   c.approaches=undefined
   for(const e of c.list)forgetAspect(e)
@@ -4553,13 +5707,14 @@ function eightWayMenu(p,b){
   f.label('固定 240 秒，每个进口 30 秒。试验接管全箱，未分配的普通灯保持红灯。请单独使用测试箱。')
   f.label('已分配 '+c.list.filter(e=>eightWay.routes[eightWayPos(e)]!=null).length+' 台。打开已绑定灯头的「八向路口」设置进口。')
   button(eightWay.on?'退出试验并恢复原配时':'启用八向试验',()=>{
-   if(!eightWay.on&&(c.plan.smart||c.list.some(e=>!eightWayKinds.includes(e.kind))))throw Error('请使用仅绑定机动车灯、非机动车灯、普通行人灯或 LED 杆件的固定配时控制箱。')
+   if(!eightWay.on&&(c.plan.smart||c.list.some(e=>!eightWayKinds.includes(e.kind))))throw Error('请使用仅绑定机动车灯、非机动车灯、行人灯、读秒器、电车灯或 LED 杆件的固定配时控制箱。')
    eightWay.on=!eightWay.on;apply()
   })
  }else{
   const id=eightWay.routes[eightWayPos(item)]??item.group%4
   const dir=dropdown(f,'进口',eightWayApproaches,id>>2)
-  const turn=item.kind===5?()=>3:dropdown(f,'放行组',item.kind>=12?eightWayTurns:eightWayTurns.slice(0,3),item.kind>=12?id%4:Math.min(id%4,2))
+  const allTurns=item.kind===6||item.kind>=12
+  const turn=item.kind===5||item.kind===16?()=>3:dropdown(f,'放行组',allTurns?eightWayTurns:eightWayTurns.slice(0,3),allTurns?id%4:Math.min(id%4,2))
   f.label('进口只控制放行顺序。')
   button('保存进口',()=>{eightWay.routes[eightWayPos(item)]=dir()*4+turn();apply()})
   button('移除试验分配',()=>{delete eightWay.routes[eightWayPos(item)];apply()})
@@ -4567,3 +5722,825 @@ function eightWayMenu(p,b){
  button('取消',()=>{})
  return f.show()
 }
+
+// Shared crossing equipment. Commands and physical completion are independent.
+const crossMode='lds:mode',crossLink='lds:source'
+const selectingSource=new Map()
+const crossOf=e=>Math.floor(e.getProperty(crossMode)/2)
+const railSource=b=>'rail/'+[b.location.x,b.location.y,b.location.z].join('/')
+function driveCrossing(e,open,limits){
+ // Invalidate before the first mutation, including a partial failed write.
+ limits?.get(e.dimension.id)?.delete(e.data?.group)
+ for(const item of crossingGroup(e)){
+  const mode=item.getProperty(crossMode),next=mode-mode%2+Number(open)
+  if(mode!==next)item.setProperty(crossMode,next)
+ }
+}
+function relayCrossing(d,pos,key,open,limits){
+ if(d&&key?.startsWith("rail/"))railGate.relay(d,key,open)
+ if(!d)return
+ for(const e of nearPosts(d,pos)){
+  if(e.getDynamicProperty(crossLink)===key)driveCrossing(e,open,limits)
+ }
+}
+function canEditCrossing(p,e){
+ return p.isValid&&e?.isValid&&p.hasTag('ldsignal.edit')&&p.dimension.id===e.dimension.id&&dist(p.location,e.location)<100
+}
+const crossOutput='lds:output',wiredCrossings=new Map()
+let wireTimer
+const wirePos=({x,y,z})=>[x,y,z].join('/')
+const leverId='minecraft:lever'
+function wireBlock(d,coords){
+ const [x,y,z]=coords.split('/').map(Number)
+ try{return d.getBlock({x,y,z})}catch{}
+}
+function setOutput(d,coords,on){
+ const b=wireBlock(d,coords)
+ if(!b)return false
+ if(b.typeId!==leverId)return
+ const perm=b.permutation
+ if(perm.getState('open_bit')!==on)b.setPermutation(perm.withState('open_bit',on))
+}
+function lampInput(b,wire){
+ const k=kinds.indexOf(b.typeId)
+ if(!modelHeads.includes(k))return false
+ const perm=b.permutation,s=perm.getState('lds:s')
+ let green=false,dark=false
+ if(k===5||k===11){
+  green=k===5?s===2||s===3:s>=3
+  dark=s===0
+ }else{
+  const t=perm.getState('lds:t'),u=perm.getState('lds:u')
+  if(u===10){
+   // Diagonal uses s=1; regular heads use t=3 for green without digits.
+   green=t===3||s===0&&t>=4&&t<=6
+   dark=s===1&&t===0
+  }else{
+   green=s===1
+   dark=s===0&&t===0&&u===0
+  }
+ }
+ // Hold only a brief blank during flashing green. Red and amber clear immediately.
+ if(green)wire.until=system.currentTick+12
+ else if(!dark)wire.until=0
+ return green||dark&&system.currentTick<wire.until
+}
+function trackWires(e){
+ const link=e.getDynamicProperty(crossLink),output=e.getDynamicProperty(crossOutput)
+ const input=/^(lamp|power)\//.test(link??'')?link:undefined
+ if(!input&&!output){wiredCrossings.delete(e.id);return}
+ wiredCrossings.set(e.id,{e,input,output,until:0})
+ if(wireTimer===undefined)wireTimer=system.runInterval(updateWires,2)
+}
+// Only the predicate is shared. Never reuse input reads or output writes.
+function groupLimit(e,limits){
+ const name=e.data?.group
+ if(!name)return atOpenLimit(e)
+ const key=e.dimension.id
+ let byName=limits.get(key)
+ if(!byName)limits.set(key,byName=new Map())
+ if(!byName.has(name))byName.set(name,crossingGroup(e).every(atOpenLimit))
+ return byName.get(name)
+}
+function updateWires(){
+ const limits=new Map()
+ for(const [id,w] of wiredCrossings){
+  const {e,input,output}=w
+  if(e.data?posts.get(id)!==e||e.data.removing:!e.isValid){wiredCrossings.delete(id);continue}
+  try{
+   let open=e.getProperty(crossMode)%2===1
+   if(input&&!w.missing){
+    const b=wireBlock(e.dimension,input.slice(input.indexOf('/')+1))
+    const next=!!b&&(input.startsWith('lamp/')?lampInput(b,w):
+     b.typeId===leverId?!!b.permutation.getState('open_bit'):b.typeId==='minecraft:redstone_wire'&&b.getRedstonePower()>0)
+    if(e.spatial&&!b){w.missing=true;e.wireMissing=true}
+    if(next!==open){
+     driveCrossing(e,next,limits)
+     if(crossOf(e)===1)relayCrossing(e.dimension,e.location,'scan/'+id,next,limits)
+     open=next
+    }
+   }
+   if(output&&!w.outMissing&&setOutput(e.dimension,output,open&&groupLimit(e,limits))===false&&e.spatial){
+    w.outMissing=true;e.wireMissing=true
+   }
+   if((!input||w.missing)&&(!output||w.outMissing))wiredCrossings.delete(id)
+  }catch(err){
+   if(!w.warned)console.warn('LD Signal crossing I/O '+String(err))
+   w.warned=true
+  }
+ }
+ if(!wiredCrossings.size){system.clearRun(wireTimer);wireTimer=undefined}
+}
+function releaseOutput(e){
+ const pos=e.getDynamicProperty(crossOutput)
+ if(pos)setOutput(e.dimension,pos,false)
+ e.setDynamicProperty(crossOutput,undefined)
+ trackWires(e)
+}
+function endSourceSelection(p,job){
+ if(selectingSource.get(p.id)!==job)return
+ selectingSource.delete(p.id)
+ const reason=job.until<system.currentTick?'选源已超时，请重新选择。':'选源已取消，请检查设备和编辑权限。'
+ system.run(()=>{if(p.isValid)p.sendMessage(reason)})
+}
+function pairCrossing(p,source,block){
+ const job=selectingSource.get(p.id)
+ if(!job)return false
+ if(job.until<system.currentTick||!p.hasTag('ldsignal.edit')){
+  endSourceSelection(p,job)
+  return true
+ }
+ const type=block?source.typeId:undefined
+ system.run(()=>{
+  // The input tick owns the deadline. Recheck identity, permissions and both endpoints now.
+  if(selectingSource.get(p.id)!==job)return
+  const e=job.e
+  if(!p.isValid||!p.hasTag('ldsignal.edit')||
+     posts.get(e.id)!==e||!e.isValid||e.data?.removing)return endSourceSelection(p,job)
+  if(!source.isValid||e===source||block&&source.typeId!==type||p.dimension.id!==source.dimension.id||
+     dist(p.location,source.location)>=100||e.dimension.id!==source.dimension.id||dist(source.location,e.location)>256**2)
+   return p.sendMessage('目标无效，请靠近设备并重选 256 格内的其他控制源。')
+  const pos=wirePos(source.location)
+  if(job.output){
+   if(!block||source.typeId!==leverId)return p.sendMessage('请选择原版拉杆作为输出。')
+   if(crossingGroup(e).some(m=>m.getDynamicProperty(crossLink)==='power/'+pos))return p.sendMessage('输入和输出不能使用同一个拉杆。')
+   for(const w of wiredCrossings.values())if(w.e.id!==e.id&&w.e.dimension.id===e.dimension.id&&w.output===pos)return p.sendMessage('此拉杆已有设备控制。')
+   selectingSource.delete(p.id)
+   const old=e.getDynamicProperty(crossOutput)
+   if(old&&old!==pos)setOutput(e.dimension,old,false)
+   e.setDynamicProperty(crossOutput,pos)
+   trackWires(e)
+   return p.sendMessage('已连接输出拉杆，整组完全开启后通电。')
+  }
+  if(crossingGroup(e).some(m=>m!==e&&m.getDynamicProperty(crossLink)))return p.sendMessage('本组已有控制源，请先解除。')
+  let link
+  if(!block&&crossOf(e)!==1&&crossOf(source)===1)link='scan/'+source.id
+  else if(block&&source.typeId==='lds:rail_signal')link=railSource(source)
+  else if(block&&modelHeads.includes(kinds.indexOf(source.typeId)))link='lamp/'+pos
+  else if(block&&[leverId,'minecraft:redstone_wire'].includes(source.typeId)){
+   if(crossingGroup(e).some(m=>m.getDynamicProperty(crossOutput)===pos))return p.sendMessage('输入和输出不能使用同一个拉杆。')
+   link='power/'+pos
+  }
+  if(!link)return p.sendMessage('目标无效，请重选红绿灯灯头、拉杆、红石粉、铁路道口信号机或可用的扫描机。')
+  selectingSource.delete(p.id)
+  e.setDynamicProperty(crossLink,link)
+  trackWires(e)
+  if(link.startsWith('scan/')||link.startsWith('rail/')){
+   const open=block?!source.permutation.getState('lds:aspect'):source.getProperty(crossMode)===3
+   driveCrossing(e,open)
+   if(crossOf(e)===1)relayCrossing(e.dimension,e.location,'scan/'+e.id,open)
+  }
+  p.sendMessage('已连接控制源。')
+ })
+ return true
+}
+// Preset and custom captions share the same text renderer.
+const customScans=new Map(),scanWork=new Set()
+let scanTimer
+function scannerRows(value){
+ const rows=[]
+ for(const line of value.replace(/\\n/g,'\n').replace(/\r/g,'').trim().split('\n')){
+  const chars=Array.from(line)
+  if(!chars.length)rows.push('')
+  for(let i=0;i<chars.length;i+=2)rows.push(chars.slice(i,i+2).join(''))
+ }
+ if(rows.length>4||value.includes('§'))throw Error('屏幕最多四行，每行两字，请勿输入颜色代码。')
+ return rows
+}
+function dropScan(id){
+ const entry=customScans.get(id)
+ if(!entry)return
+ clearCaption(entry)
+ customScans.delete(id);scanWork.delete(id)
+ if(!scanWork.size&&scanTimer!==undefined){system.clearRun(scanTimer);scanTimer=undefined}
+}
+function syncScan(e){
+ dropScan(e.id)
+ if(crossOf(e)!==1)return
+ const captions=JSON.parse(e.getDynamicProperty('lds:captions')??'["",""]')
+ for(const [i,key] of ['lds:wait_page','lds:pass_page'].entries())captions[i] ||= scannerPages[e.getProperty(key)]??scannerPages[i]
+ customScans.set(e.id,{e,captions})
+ startScan(e)
+}
+function startScan(e){
+ if(!customScans.has(e.id))return
+ scanWork.add(e.id)
+ if(scanTimer===undefined)scanTimer=system.runInterval(updateScanText,4)
+}
+function updateScanText(){
+ let animated=false
+ const tick=system.currentTick
+ let players
+ for(const id of scanWork){
+  const entry=customScans.get(id)
+  try{
+   const {e,captions}=entry
+   if((e.spatial?posts.get(id)!==e||!e.active:!e.isValid)||crossOf(e)!==1){dropScan(id);continue}
+   const open=e.getProperty(crossMode)===3
+   const message=captions[open?1:0]
+   if(!message){clearCaption(entry);scanWork.delete(id);continue}
+   if(entry.open===open&&tick<entry.check){
+    if(entry.text&&entry.fx){animated=true;paintScan(entry,tick)}else if(e.spatial)scanWork.delete(id)
+    continue
+   }
+   const d=e.dimension,pos=e.location,yaw=e.getRotation().y
+   const angle=yaw*Math.PI/180,x=-Math.sin(angle),z=Math.cos(angle)
+   players??=world.getAllPlayers()
+   const list=players.filter(p=>{
+    if(p.dimension.id!==d.id)return false
+    const loc=p.location
+    return dist(loc,pos)<1024&&(loc.x-pos.x)*x+(loc.z-pos.z)*z>.1
+   })
+   entry.check=tick+12
+   if(!list.length){clearCaption(entry);entry.open=open;if(e.spatial)scanWork.delete(id);continue}
+   if(!entry.text||entry.open!==open||entry.yaw!==yaw||dist(entry.pos,pos)>.00001||entry.d!==d.id){
+    clearCaption(entry)
+    Object.assign(entry,{open,yaw,pos,d:d.id,text:[],rows:scannerRows(message),start:tick,fx:e.getProperty('lds:screen_fx'),list:[]})
+    // Entity yaw zero points south. DebugText zero faces north.
+    const anchor={x:pos.x-.5,z:pos.z-.5,text:entry.text}
+    for(let i=0;i<entry.rows.length;i++){
+     addSignRow(d,anchor,{yaw:180-yaw},x,z,-.094,pos.y+(19.08-i*1.75)/16+.032,.33,'')
+    }
+   }
+   if(entry.fx)animated=true;else if(e.spatial)scanWork.delete(id)
+   paintScan(entry,tick)
+   if(entry.list.length!==list.length||list.some((p,i)=>p!==entry.list[i])){
+    for(const text of entry.text)showRow(text,list)
+    entry.list=list
+   }
+  }catch(err){dropScan(id);console.warn('LD Signal scanner text '+String(err))}
+ }
+ if(!animated&&scanTimer!==undefined){system.clearRun(scanTimer);scanTimer=undefined}
+}
+function paintScan(entry,tick){
+ const elapsed=tick-entry.start
+ for(const [i,text] of entry.text.entries()){
+  const hidden=entry.fx===3?elapsed%48<i*5:(entry.fx===1||entry.fx===2&&i>=2)&&elapsed%20>=13
+  const line=hidden?'':(i<2?'§f':entry.open?'§a':'§e')+entry.rows[i]
+  if(rowsByShape.get(text).line!==line)writeRow(text,line)
+ }
+}
+async function crossingPanel(p,e){
+ const f=new CustomForm(p,'北辰交通 · '+('道口设备')),kind=crossOf(e)
+ const titles=['铁路道口栏木','车辆扫描机','道口护栏车','停车场道闸']
+ if(kind!==1){
+  const group=crossingGroup(e),input=group.find(m=>m.getDynamicProperty(crossLink))
+  f.label((e.data.group?e.data.group+" · "+group.length+" 台":"单机")+" · 开度 "+Math.round(e.travel*100)+"% · "+(group.every(atOpenLimit)?"已完全开启":input?"跟随控制源":"手动"))
+  for(const m of group)if(m.stopped||m.deferred||m.partial)f.label(m.stopped?"受阻 "+m.obstacle:"有区块未加载，暂不输出放行")
+ }
+ const linked=e.getDynamicProperty(crossLink),output=e.getDynamicProperty(crossOutput)
+ const sourceName={rail:'道口信号机',scan:'扫描机',lamp:'红绿灯',power:'红石'}
+ const control=crossingGroup(e).find(m=>m.getDynamicProperty(crossLink))?.getDynamicProperty(crossLink)
+ f.label(titles[kind]+' · '+(control?'跟随'+sourceName[control.split('/')[0]]:'空手点按操作'))
+ const button=(label,fn)=>f.button(label,()=>{
+  f.close()
+  if(canEditCrossing(p,e)&&crossOf(e)===kind)fn()
+ })
+ if(kind!==1){
+  const name=new ObservableString(e.data.group??'',{clientWritable:true})
+  const seconds=new ObservableString(String(e.data.seconds??''),{clientWritable:true})
+  f.label('对开时两端朝向相反，填相同组名。每组只需连接一个控制源。')
+  f.textField('道口组名（同维度，留空单机）',name)
+  f.textField('全程秒数（2–180，留空自动 '+travelSeconds(e,true)+' 秒）',seconds)
+  button('保存分组与时间',()=>{
+   const value=seconds.getData().trim(),n=Number(value),key=name.getData().trim()
+   if(key.length>16||value&&(!Number.isInteger(n)||n<2||n>180))return p.sendMessage('组名最多 16 字，时间请填 2–180 的整数。')
+   const members=crossingGroup(e,key),inputs=members.filter(m=>m.getDynamicProperty(crossLink))
+   if(inputs.length>1)return p.sendMessage('本组已有控制源，请先解除多余的联动。')
+   const link=inputs[0]?.getDynamicProperty(crossLink)
+   if(members.some(m=>m.data[crossOutput]&&link==='power/'+m.data[crossOutput]))return p.sendMessage('输入和输出不可共用拉杆。')
+   const master=inputs[0]??members[1]??e
+   postGroups=undefined;e.data.group=key||undefined
+   const duration=n||(!e.data.seconds?members[1]?.data.seconds:undefined)
+   for(const m of members){m.data.seconds=duration;m.save()}
+   driveCrossing(e,!!master.target)
+   p.sendMessage('已保存 '+members.length+' 台 · 全程 '+travelSeconds(e)+' 秒')
+  })
+  button('检查整组路径',()=>{
+   for(const m of crossingGroup(e)){
+    const path=inspectPath(m)
+    p.sendMessage([m.pos.x,m.pos.y,m.pos.z].join(' ')+' · '+(path.blocked?'障碍物 '+path.blocked:path.partial?'部分区块未加载':'路径畅通'))
+   }
+  })
+  for(const open of [true,false])button(open?'一键全开':'一键全关',()=>{
+   if(crossingGroup(e).some(m=>m.getDynamicProperty(crossLink)))return p.sendMessage('请从已连接的控制源操作。')
+   driveCrossing(e,open)
+  })
+ }
+ if(kind===2){
+  const field=new ObservableString(String(fenceCount(e)),{clientWritable:true})
+  f.label('用护栏车物品点柱加一节，潜行点柱减一节。收纳侧需留出同样长度。')
+  f.textField('总节数（1–128）',field)
+  button('应用护栏长度',()=>resizeFence(p,e,Number(field.getData().trim())))
+ }
+ if(kind===1){
+  const labels=scannerPages.map(t=>t.slice(0,4)+' · '+t.slice(4))
+  const saved=JSON.parse(e.getDynamicProperty('lds:captions')??'["",""]')
+  f.label('自定义文字优先，留空使用预设。每行两字，共四行，输入 \\n 换行。')
+  const fields=['待机','放行'].map((title,i)=>{
+   const key=i?'pass':'wait'
+   const preset=dropdown(f,title+'预设',labels,e.getDynamicProperty('lds:'+key+'_preset')??(e.getProperty('lds:'+key+'_page')===10?i:e.getProperty('lds:'+key+'_page')))
+   const input=new ObservableString(saved[i],{clientWritable:true})
+   f.textField(title+'自定义文字',input)
+   return {key,preset,input}
+  })
+  const effect=dropdown(f,'屏幕动画',['常亮','整屏闪烁','下两行闪烁','逐行点亮'],e.getProperty('lds:screen_fx'))
+  button('保存屏幕设置',()=>{
+   const captions=fields.map(({input})=>input.getData().trim())
+   try{captions.forEach(scannerRows)}catch(err){p.sendMessage(err.message);return}
+   fields.forEach(({key,preset},i)=>{
+    const page=preset()
+    e.setDynamicProperty('lds:'+key+'_preset',page)
+    e.setProperty('lds:'+key+'_page',captions[i]?10:page)
+   })
+   e.setProperty('lds:screen_fx',effect())
+   e.setDynamicProperty('lds:captions',captions.some(Boolean)?JSON.stringify(captions):undefined)
+   syncScan(e)
+   p.sendMessage('扫描机屏幕已更新。')
+  })
+ }
+ for(let i=0;i<titles.length;i++)if(i!==kind)button('换成'+titles[i],()=>{
+  if((kind===0&&i===3)||(kind===3&&i===0))return e.setProperty(crossMode,i*2+e.getProperty(crossMode)%2)
+  if(kind===1)relayCrossing(e.dimension,e.location,'scan/'+e.id,false)
+  e.setDynamicProperty(crossLink,undefined)
+  trackWires(e)
+  e.setProperty(crossMode,i*2)
+  dropScan(e.id)
+  if(i===1)system.run(()=>{if(e.isValid)syncScan(e)})
+ })
+ for(const angle of kind===2?[45,180]:[45])button('旋转 '+angle+'°',()=>{
+  const y=e.getRotation().y+angle
+  const face=((180-y)/45+8)%8,path=inspectPath(e,face,e.data.sections??4-face%2)
+  if(path.blocked)return p.sendMessage('障碍物 '+path.blocked+'，保留原朝向。')
+  if(path.partial)p.sendMessage('部分区块未加载，加载后继续检查。')
+  e.setRotation({x:0,y})
+ })
+ button('连接控制源 · 红绿灯 / 红石 / 设备',()=>{
+  selectingSource.set(p.id,{e,until:system.currentTick+2400})
+  p.sendMessage('潜行空手点铁路灯头或告知牌可取消。120 秒内空手点击 256 格内的红绿灯灯头、拉杆、红石粉、道口信号机'+(kind===1?'。':'或扫描机。'))
+ })
+ if(linked)button('解除联动',()=>{e.setDynamicProperty(crossLink,undefined);trackWires(e)})
+ button(output?'更换输出拉杆 · '+output:'连接红石输出',()=>{
+  selectingSource.set(p.id,{e,output:true,until:system.currentTick+2400})
+  p.sendMessage('潜行空手点铁路灯头或告知牌可取消。120 秒内空手点击 256 格内的专用输出拉杆。整组完全开启后通电，禁止时断电。')
+ })
+ if(output)button('断开红石输出',()=>releaseOutput(e))
+ const confirm=new ObservableBoolean(false)
+ f.button('移除设备',()=>confirm.setData(true))
+ f.button('确认移除',()=>{
+  f.close()
+  if(!canEditCrossing(p,e))return
+  e.remove()
+ },{visible:confirm})
+ f.button('返回',()=>f.close())
+ await f.show()
+}
+function usePost(p,e){
+ if(!p.isSneaking&&pairCrossing(p,e,false))return
+ const edit=p.isSneaking
+ system.run(()=>{
+  if(!canEditCrossing(p,e)||e.data?.removing)return
+  if(e.spatial&&!e.active)schedulePost(e)
+  if(edit)return crossingPanel(p,e).catch(err=>p.sendMessage(String(err)))
+  if(crossingGroup(e).some(m=>m.getDynamicProperty(crossLink)))return p.sendMessage('设备已联动，潜行点按可解除。')
+  const open=e.getProperty(crossMode)%2===0
+  driveCrossing(e,open)
+  if(crossOf(e)===1)relayCrossing(e.dimension,e.location,'scan/'+e.id,open)
+ })
+}
+
+// One persistent record per machine. Animation progress never enters block states.
+const postType='lds:crossing_post',posts=new Map()
+const postKey=(d,p)=>'xc2:'+d.id+':'+[p.x,p.y,p.z].join(',')
+let postTimer
+const postWork=new Set(),blockedPosts=new Set()
+function schedulePost(e){
+ if(posts.get(e.id)!==e)return
+ blockedPosts.delete(e);e.check=0;postWork.add(e)
+ if(postTimer===undefined)postTimer=system.runInterval(tickPosts,2)
+}
+function forgetPost(e){
+ postWork.delete(e);e.unwatch?.()
+ if(posts.get(e.id)!==e)return
+ postGroups=undefined;posts.delete(e.id);writeName(world,e.id,undefined)
+}
+function visitPost(e,players,changed){
+ if(!players){
+  if(e.travel!==e.target&&e.data.progress!==e.travel)e.save()
+  sleepPost(e);postWork.delete(e)
+  return
+ }
+ if(changed&&e.wireMissing){e.wireMissing=false;trackWires(e)}
+ if(changed&&(!e.active||e.partial||e.deferred||e.data.removing||e.stopped))schedulePost(e)
+ if(!e.active)return
+ if(crossOf(e)===1){
+  e.list=players.filter(p=>p.dimension.id===e.dimension.id&&dist(p.location,e.location)<4096)
+  drawPost(e,e.list)
+  const entry=customScans.get(e.id)
+  if(entry){entry.check=0;startScan(e)}
+ }else if(crossOf(e)===2&&e.renderFrame!==undefined)drawFence(e,players)
+}
+function* nearPosts(d,pos){
+ for(const e of posts.values())if(e.dimension.id===d.id&&dist(e.location,pos)<=257**2&&!e.data?.removing)yield e
+}
+function createPost(d,pos,data,restore=false){
+ const id=postKey(d,pos)
+ const e={
+  id,dimension:d,location:{x:pos.x+.5,y:pos.y,z:pos.z+.5},data,
+  travel:data.progress??data[crossMode]%2,active:false,display:{},
+  get isValid(){return posts.get(id)===this&&wireBlock(d,wirePos(pos))?.typeId===postType},
+  getProperty(k){return data[k]??(k==='lds:pass_page'?1:0)},
+  getDynamicProperty(k){return data[k]},
+  setDynamicProperty(k,v){data[k]=v;this.save()},
+  setProperty(k,v){
+   const before=crossOf(this)
+   data[k]=v
+   if(before!==crossOf(this)){this.travel=v%2;postGroups=undefined;delete data.group;delete data.seconds;this.apply()}
+   if(k===crossMode){this.target=v%2;schedulePost(this)}
+   this.save()
+  },
+  getRotation(){return {x:0,y:180-data.face*45}},
+  setRotation(r){
+   data.face=((Math.round((180-r.y)/45)%8)+8)%8
+   this.apply();this.save();syncScan(this)
+  },
+  apply(){
+   const b=d.getBlock(pos)
+   if(b?.typeId!==postType)return
+   b.setPermutation(b.permutation.withState('lds:device',crossOf(this)).withState('lds:yaw',data.face))
+   this.stamp=undefined;this.checkedTarget=undefined;clearCaption(this.display)
+   if(this.spatial)this.spatial.radius=crossOf(this)===2?240:128
+   schedulePost(this)
+  },
+  save(){data.progress=this.travel;writeName(world,id,JSON.stringify(data))},
+  remove(clear=true){
+   if(crossOf(this)===1)relayCrossing(d,this.location,'scan/'+id,false)
+   if(data[crossOutput])releaseOutput(this)
+   wiredCrossings.delete(id)
+   sleepPost(this)
+   if(data.parts&&(!placeMotion(this,[],true)||data.parts?.length)){
+    data.removing=true;this.save();schedulePost(this)
+   }else forgetPost(this)
+   if(clear&&d.getBlock(pos)?.typeId===postType)d.getBlock(pos).setType('minecraft:air')
+  }
+ }
+ e.pos=pos;e.target=data[crossMode]%2
+ postGroups=undefined;posts.set(id,e)
+ if(typeof watchMachine==='function')watchMachine(e,d,pos,crossOf(e)===2?240:128,visitPost)
+ if(!restore||!e.spatial){schedulePost(e);if(e.spatial)e.spatial.zone="placed"}
+ return e
+}
+function restorePost(id){
+ try{
+  const pivot=id.lastIndexOf(':'),d=world.getDimension(id.slice(4,pivot))
+  const [x,y,z]=id.slice(pivot+1).split(',').map(Number)
+  createPost(d,{x,y,z},JSON.parse(world.getDynamicProperty(id)),true)
+ }catch(err){console.warn('LD Signal post load '+String(err))}
+}
+function sleepPost(e){
+ blockedPosts.delete(e);e.active=false;e.audit=0;e.checkedTarget=undefined
+ clearCaption(e.display)
+ dropScan(e.id);wiredCrossings.delete(e.id);e.list=undefined
+}
+function wakePost(e){
+ e.active=true
+ trackWires(e);syncScan(e)
+ const link=e.getDynamicProperty(crossLink)
+ if(link?.startsWith('scan/')){
+  const source=posts.get(link.slice(5))
+  driveCrossing(e,!!source?.isValid&&source.getProperty(crossMode)===3)
+ }else if(link?.startsWith('rail/')){
+  const b=wireBlock(e.dimension,link.slice(5))
+  driveCrossing(e,b?.typeId==='lds:rail_signal'&&!b.permutation.getState('lds:aspect'))
+ }
+ if(crossOf(e)===1)relayCrossing(e.dimension,e.location,'scan/'+e.id,e.getProperty(crossMode)===3)
+}
+// Mechanical frames share the same dimension-local post record across reloads.
+const movingType='lds:motion'
+let postGroups
+function membersFor(name){
+ if(!postGroups){
+  const next=new Map()
+  for(const m of posts.values()){
+   const k=m.data?.group
+   if(!k)continue
+   if(!next.has(k))next.set(k,[])
+   next.get(k).push(m)
+  }
+  postGroups=next
+ }
+ return postGroups.get(name)??[]
+}
+function crossingGroup(e,name=e.data?.group){
+ if(!name)return [e]
+ const members=[e]
+ for(const m of membersFor(name))if(m!==e&&m.dimension.id===e.dimension.id&&m.data?.group===name&&!m.data.removing)members.push(m)
+ return members
+}
+function atOpenLimit(e){
+ return e.getProperty(crossMode)%2===1&&(crossOf(e)===1||
+  (e.active||crossOf(e)===2)&&e.travel===1&&!e.stopped&&!e.deferred&&!e.partial&&e.stamp!==undefined&&e.checkedTarget===1)
+}
+function travelSeconds(e,automatic=false){
+ if(!automatic&&e.data.seconds)return e.data.seconds
+ if(e.data.group)return 12
+ return crossOf(e)===2?Math.min(12,Math.max(4,fenceCount(e)*(e.data.face%2?Math.SQRT2:1))):[6.7,.1,12,2][crossOf(e)]
+}
+function inspectPath(e,face=e.data.face,count=fenceCount(e)){
+ const kind=crossOf(e)
+ const frames=kind===2?[0,count*2]:[0,1,2,3,4,5,6]
+ const keys=new Set(),owned=new Map((e.data.parts??[]).map(([x,y,z,s,f])=>[[x,y,z].join(),s*8+f]))
+ let partial=false
+ const path=frames.flatMap(frame=>movingParts(kind,face,frame,count))
+ if(kind===2){
+  let dx=-1,dz=face%2
+  for(let i=0;i<(face>>1);i++)[dx,dz]=[dz,-dx]
+  for(let j=-count;j<=count;j++){
+   if(j)path.push([dx*j,0,dz*j])
+   path.push([dx*j,1,dz*j])
+  }
+ }
+ for(const [x,y,z] of path){
+  const key=[x,y,z].join()
+  if(keys.has(key))continue
+  keys.add(key)
+  const pos=[e.pos.x+x,e.pos.y+y,e.pos.z+z],b=wireBlock(e.dimension,pos.join('/'))
+  if(!b){partial=true;continue}
+  if(!b.isAir&&motionCode(b)!==owned.get(key))return {blocked:pos.join(' ')}
+ }
+ return {partial}
+}
+function motionCode(b){
+ const p=b.permutation
+ if(b.typeId!==movingType)return -1
+ const s=p.getState('lds:shape'),bank=p.getState('lds:bank')
+ return (s===15?30+bank:s+15*bank)*8+p.getState('lds:yaw')
+}
+function fenceCount(e){return e.data.sections??(4-e.data.face%2)}
+function resizeFence(p,e,count){
+ if(!Number.isInteger(count)||count<1||count>128)return p.sendMessage('请输入 1 至 128 的整数。')
+ const path=inspectPath(e,e.data.face,count)
+ if(path.blocked)return p.sendMessage('障碍物 '+path.blocked+'，保留原长度。')
+ if(path.partial)p.sendMessage('部分区块未加载，加载后继续检查。')
+ const span=count*(e.data.face%2?Math.SQRT2:1)
+ const frame=Math.round(e.travel*count)*2
+ if(!placeMotion(e,movingParts(2,e.data.face,frame,count),true))return p.sendMessage('护栏路径有障碍，已保留原长度。')
+ e.data.sections=count
+ e.travel=frame/(2*count)
+ e.stamp=undefined;e.checkedTarget=undefined;e.stopped=false;schedulePost(e);e.save()
+ p.sendMessage('护栏车已拼接 '+count+' 节，跨度约 '+span.toFixed(1)+' 格。')
+}
+function movingParts(kind,face,frame,count=4-face%2){
+ const parts=[]
+ function add(shape,x,y,z){
+  for(let i=0;i<(face>>1);i++)[x,z]=[-z,x]
+  parts.push([-x,y,z,shape,face])
+ }
+ if(kind===2){
+  const diag=face%2
+  for(let j=0;j<count;j++){
+   const x=j-Math.floor(frame/2)
+   add(30+frame%2,x+diag,0,diag?x:-1)
+  }
+ }else if(kind!==1){
+  const first=(kind===3?14:0)+frame*2
+  for(const shape of [first,first+1])add(shape,...motionLayout[shape][face%2])
+ }
+ return parts
+}
+function placeMotion(e,desired,stream=false,edges=false,persist=true){
+ const prior=e.data.parts??[],plans=new Map(),deferred=new Set(),keep=[]
+ for(const [parts,key] of [[prior,'old'],[desired,'next']]){
+  for(const part of parts){
+   const [x,y,z,shape,face]=part,id=[x,y,z].join()
+   let plan=plans.get(id)
+   if(!plan){plan={part};plans.set(id,plan)}
+   plan[key]=shape*8+face
+  }
+ }
+ // Only during migration: don't remove one half of a pair across a chunk boundary.
+ if(stream&&desired.length&&desired[0][3]>=30){
+  for(const [x,y,z,s,f] of prior){
+   if(s!==28&&s!==29)continue
+   let dx=-(f%2),dz=f%2?0:-1
+   for(let i=0;i<(f>>1);i++)[dx,dz]=[dz,-dx]
+   const a=[x,y,z].join(),b=[x+dx,0,z+dz].join()
+   if(!plans.has(b))continue
+   const loaded=(i,j,k)=>wireBlock(e.dimension,[e.pos.x+i,e.pos.y+j,e.pos.z+k].join('/'))
+   if(!loaded(x,y,z)||!loaded(x+dx,0,z+dz)){
+    deferred.add(a);deferred.add(b);keep.push(plans.get(a).part)
+   }
+  }
+ }
+ const writes=[]
+ for(const [id,{part,old,next}] of plans){
+  if(deferred.has(id))continue
+  if(edges&&old===next)continue
+  const [x,y,z]=part,pos=[e.pos.x+x,e.pos.y+y,e.pos.z+z]
+  const b=wireBlock(e.dimension,pos.join('/'))
+  if(!b){
+   if(!stream){e.obstacle='未加载 '+pos.join(' ');return false}
+   deferred.add(id)
+   if(old!==undefined)keep.push(part)
+   continue
+  }
+  const before=b.permutation,code=motionCode(b)
+  if(next===undefined){
+   if(code===old)writes.push([b,before,BlockPermutation.resolve('minecraft:air')])
+  }else{
+   if(!b.isAir&&code!==old){e.obstacle=pos.join(' ');return false}
+   if(code!==next)writes.push([b,before,BlockPermutation.resolve(movingType,{'lds:shape':next>=240?15:(next>>3)%15,'lds:bank':next>=240?(next>>3)-30:Math.floor(next/120),'lds:yaw':next%8})])
+  }
+ }
+ if(deferred.size)desired=desired.filter(([x,y,z])=>!deferred.has([x,y,z].join())).concat(keep)
+ e.deferred=!!deferred.size
+ let done=0
+ try{
+  for(const [block,,after] of writes){block.setPermutation(after);done++}
+  if(JSON.stringify(prior)!==JSON.stringify(desired)){
+   e.data.parts=desired.length?desired:undefined
+   if(persist)e.save()
+  }
+ }catch(err){
+  e.data.parts=prior
+  while(done){const [b,before]=writes[--done];b.setPermutation(before)}
+  throw err
+ }
+ return true
+}
+function movePost(e,check){
+ const kind=crossOf(e),face=e.data.face,count=kind===2?fenceCount(e):0
+ if(e.stopped&&!check&&e.lastAttempt===e.target)return
+ e.lastAttempt=e.target
+ const audit=e.stopped||check&&(e.deferred||e.partial||system.currentTick>=(e.audit??0))
+ if(kind!==1&&(e.checkedTarget!==e.target||e.stopped||audit&&e.partial)){
+  const path=inspectPath(e)
+  e.partial=path.partial
+  if(path.blocked){e.stopped=true;e.obstacle=path.blocked;return}
+  e.checkedTarget=e.target
+ }
+ const delta=.1/travelSeconds(e),before=e.travel
+ const next=Math.abs(e.target-before)<=delta+1e-9?e.target:before+Math.sign(e.target-before)*delta
+ const stride=count>12?2:1
+ const frame=kind===2?stride*Math.round(next*2*count/stride):Math.round(next*6)
+ const stamp=[kind,face,count,frame].join('/')
+ const changed=stamp!==e.stamp
+ const refresh=(kind!==1||e.data.parts)&&(audit||changed||next===e.target&&before!==next)
+ if(refresh){
+  const previousParts=e.data.parts
+  const edges=kind===2&&!audit&&!e.deferred&&e.stamp!==undefined&&next!==e.target
+  if(!placeMotion(e,movingParts(kind,face,frame,count),kind===2,edges,false)){e.stopped=true;return}
+  if(previousParts!==e.data.parts&&before===next)e.save()
+  e.stamp=stamp;e.renderFrame=frame;e.stopped=false;e.obstacle=undefined
+  if(audit)e.audit=system.currentTick+600
+ }
+ e.travel=next
+ if(next!==before&&(refresh||next===e.target||system.currentTick>=(e.persist??0))){
+  e.save();e.persist=system.currentTick+10
+ }
+}
+// Offset along the leaf, glyph slot and physical glyph width.
+function fenceMarks(span){
+ if(span<3)return [[span/2,139,.62]]
+ const edge=span<8?span*.23:.85
+ const marks=[[edge,139,.62],[span-edge,139,.62]]
+ if(span>=8){
+  const panels=Math.ceil(span/32)
+  for(let i=0;i<panels;i++){
+   const middle=(i+.5)*span/panels
+   for(let j=0;j<3;j++)marks.push([middle+(j-1)*1.63,140+j,1.64])
+  }
+ }
+ return marks
+}
+function drawFence(e,players){
+ const view=e.display,face=e.data.face,unit=face%2?Math.SQRT2:1
+ const count=fenceCount(e),frame=e.renderFrame
+ if(frame===undefined||!players.length){clearCaption(view);return}
+ if(e.stopped)return
+ const yaw=face*45,t=yaw*Math.PI/180,x=-Math.sin(t),z=-Math.cos(t)
+ const offset=(frame/2-(face%2 ? .25 : 0))*unit
+ const marks=fenceMarks(count*unit)
+ const key=face+'/'+count
+ if(view.key!==key){clearCaption(view);view.key=key}
+ const d=e.dimension,base=e.location
+ const visible=[]
+ for(const p of players){
+  if(p.dimension.id!==d.id)continue
+  const pos=p.location
+  const side=(pos.x-base.x)*x+(pos.z-base.z)*z>2.2/16?1:-1
+  visible.push({p,pos,side})
+ }
+ if(!visible.length){clearCaption(view);return}
+ const next=[]
+ for(const side of [1,-1]){
+  const depth=(2.2+side*1.08)/16
+  for(const [point,slot,width] of marks){
+   const scale=width*ledScale/4
+   const off=point-offset-side*.025*scale
+   const loc={dimension:d,x:base.x+x*depth+z*off,y:base.y+11/16+.107*scale,z:base.z+z*depth-x*off}
+   const list=visible.filter(v=>v.side===side&&dist(loc,v.pos)<=64*64).map(v=>v.p)
+   if(!list.length)continue
+   const code=side<0&&slot>=140?282-slot:slot
+   next.push({key:side+'/'+point,loc,scale,list,code,face:{yaw:yaw+(side<0?180:0)}})
+  }
+ }
+ if(!next.length){clearCaption(view);return}
+ const signature=next.map(v=>v.key).join('|')
+ if(!view.text||view.signature!==signature){
+  clearCaption(view);view.text=[];view.signature=signature
+  for(const {loc,code,face,scale} of next){
+   const line=String.fromCharCode(0xed00+code),text=new DebugText(loc,line)
+   view.text.push(text);rowsByShape.set(text,{line,loc,face,copies:[],list:[]})
+   orientText(text,face);text.scale=scale;text.defaultVisibleToAll=false
+   debugDrawer.addShape(text,d)
+  }
+ }
+ for(const [i,{loc,list}] of next.entries()){
+  const text=view.text[i],row=rowsByShape.get(text)
+  if(row.loc.x!==loc.x||row.loc.z!==loc.z){
+   row.loc=loc;text.setLocation(loc)
+   for(const copy of row.copies)copy.setLocation(loc)
+  }
+  if(row.list.length!==list.length||list.some((p,k)=>p!==row.list[k])){
+   showRow(text,list);row.list=list
+  }
+ }
+ view.frame=frame
+}
+function drawPost(e,list){
+ const view=e.display
+ if(!list.length||!e.target){clearCaption(view);return}
+ const yaw=e.data.face*45,angle=yaw*Math.PI/180,x=-Math.sin(angle),z=-Math.cos(angle)
+ const width=.16,off=0,y=5.35/16,depth=.098,frame=138
+ const scale=width*ledScale/4
+ const line=String.fromCharCode(0xed00+frame)
+ const loc={dimension:e.dimension,x:e.location.x+depth*x+z*(off-.025*scale),y:e.location.y+y+.107*scale,z:e.location.z+depth*z-x*(off-.025*scale)}
+ if(!view.text){
+  const text=new DebugText(loc,line),face={yaw}
+  view.text=[text];view.list=[]
+  rowsByShape.set(text,{loc,line,face,copies:[]})
+  orientText(text,face);text.scale=scale;text.defaultVisibleToAll=false
+  debugDrawer.addShape(text,e.dimension)
+ }
+ if(list.length!==view.list.length||list.some((p,i)=>p!==view.list[i])){
+  showRow(view.text[0],list);view.list=list
+ }
+}
+function tickPosts(){
+ const now=system.currentTick
+ let players
+ for(const e of postWork){
+  if(posts.get(e.id)!==e){postWork.delete(e);continue}
+  try{
+   const check=now>=(e.check??0)
+   if(check){
+    e.check=now+20
+    if(e.data.removing){
+     postWork.delete(e)
+     if(placeMotion(e,[],true)&&!e.data.parts?.length)forgetPost(e)
+     continue
+    }
+    const b=wireBlock(e.dimension,wirePos(e.pos))
+    if(!b){
+     if(e.active)sleepPost(e)
+     if(crossOf(e)!==2){postWork.delete(e);continue}
+    }else{
+     const kind=b.permutation?.getState?.('lds:device'),face=b.permutation?.getState?.('lds:yaw')
+     if(b.typeId!==postType||kind!=null&&kind!==crossOf(e)||face!=null&&face!==e.data.face){
+      e.remove(false);continue
+     }
+     if(!e.active)wakePost(e)
+    }
+    if(e.active&&crossOf(e)===1){
+     players??=world.getAllPlayers()
+     e.list=players.filter(p=>p.dimension.id===e.dimension.id&&dist(p.location,e.location)<64*64)
+    }
+   }
+   if(e.data.removing||!e.active&&crossOf(e)!==2)continue
+   const moving=e.travel!==e.target
+   if(check||moving||e.checkedTarget!==e.target&&crossOf(e)!==1&&!e.stopped){
+    movePost(e,check)
+    if(crossOf(e)===1){drawPost(e,e.list??[]);startScan(e)}
+    if(crossOf(e)===2&&(check||e.display.frame!==e.renderFrame))drawFence(e,players??=world.getAllPlayers())
+   }
+   if(e.stopped&&e.spatial){
+    if(e.obstacle&&!e.obstacle.startsWith('未加载'))blockedPosts.add(e)
+    postWork.delete(e)
+   }else if(e.travel===e.target&&!e.stopped)postWork.delete(e)
+  }catch(err){
+   postWork.delete(e)
+   if(!e.warned)console.warn('LD Signal crossing '+String(err))
+   e.warned=true
+  }
+ }
+ if(!postWork.size){system.clearRun(postTimer);postTimer=undefined}
+}
+
+const railGate=createRailGate({world,system,BlockPermutation,CustomForm,ObservableString,dropdown})
+world.beforeEvents.playerBreakBlock.subscribe(e=>{
+ if(e.block.typeId!=='lds:rail_gate')return
+ const denied=e.cancel===true
+ e.cancel=true
+ if(!denied)railGate.breakGate(e.player,e.block)
+})
