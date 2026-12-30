@@ -16,6 +16,16 @@ for k in (['BP','RP','PBR'] if lamp else ['BP','RP','PBR','RTX']):
  assert m['header']['version']==header['version']
  if k!='BP':assert 'pbr' in m['capabilities']
  if k=='RTX':assert 'raytraced' in m['capabilities']
+ if not lamp and k!='BP':
+  blocks=folder/'textures/blocks'
+  for key in ['bct_steel_gate',*(f'ld_vms{i}' for i in range(1,13)),'ld_vms14']:
+   spec=json.loads((blocks/(key+'.texture_set.json')).read_bytes())['minecraft:texture_set']
+   assert spec['color']==key
+   for field in ('color','metalness_emissive_roughness'):
+    image=blocks/(spec[field]+'.png')
+    assert image.is_file(),image
+   if key.startswith('ld_vms') and key!='ld_vms14':
+    assert spec['metalness_emissive_roughness']=='ld_vms_dark_mer'
  n=(('LDLamp_' if lamp else 'LD-Signal-')+k if k in ('BP','RP') else f'{name}-{k}-{version}')+'.mcpack'
  with ZipFile(out/n,'w',8) as z:
   for p in sorted(folder.rglob('*')):
