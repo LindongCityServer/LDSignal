@@ -1,3 +1,13 @@
 * text=auto eol=lf
 *.png binary
 *.gif binary
+
+# Keep shipped pack bytes identical to the release assets.
+/BP/items/remote.json -text
+/BP/scripts/gates.js -text
+/BP/scripts/main.js -text
+/BP/scripts/motion.js -text
+/BP/scripts/railGate.js -text
+/BP/scripts/scannerPages.js -text
+/RP/texts/en_US.lang -text
+/RP/texts/zh_CN.lang -text
